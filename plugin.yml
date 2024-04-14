@@ -1,0 +1,11 @@
+name: Border-PM5
+author: HydroGames
+version: 1.0.0
+api: 5.0.0
+main: Britt\Main
+description: A PMMP Plugin that create a World Border.
+website: "https://github.com/HydroGames-dev"
+permissions:
+  border.admin:
+    default: op
+    description: Allows access to edit the Border Settings
