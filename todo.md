@@ -1,0 +1,11 @@
+##### Todo
+- Fix the Distance from border.
+- Add more configuration via commands or `config.yml`
+- Implement Liquid Support (Lava/Water Wall)
+- Add Better Teleport Sound (Aka when you get denined from bypassing border)
+- Implement Floating Text (Particle) for message replacing title message.
+- Add more funny block support (signs??, Half Blocks etc)
+- Implement API for UHC (updating border or setting via other plugin or smt)
+- Implement permissions
+- Implement API for Text type stuff (Bossbar, Scoreboard etc)
+- Fix the Lag when dealing with removal (perhaps delaying the task a bit more so it does not lag out the player? since its client side mostly)
