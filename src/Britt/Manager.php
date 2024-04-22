@@ -8,6 +8,7 @@ use pocketmine\event\Listener;
 use pocketmine\player\Player;
 use pocketmine\Server;
 use pocketmine\scheduler\Task;
+use pocketmine\scheduler\CancelTaskException;
 use pocketmine\event\player\PlayerMoveEvent;
 use pocketmine\world\{Position, World};
 use pocketmine\math\Vector3;
@@ -17,7 +18,7 @@ use Britt\Main;
 class Manager implements Listener {
 
     public Main $plugin;
-    public World $borderWorld;
+    public ?World $borderWorld;
     public int $x;
     public int $z;
     public int $radius;
@@ -26,26 +27,33 @@ class Manager implements Listener {
     public int $maxX;
     public int $maxZ;
     public array $previousBlocks = [];
+    public $nearBorder = [];
+    public $lastBorderCheck = [];
 
-    public function __construct(Main $plugin){
+    public function __construct(Main $plugin, string $worldName, array $settings){
         $this->plugin = $plugin;
-        $size = $this->plugin->getConfig()->get("border-size", 50);
-        $this->setBorderSize($size);
+        $this->borderWorld = Server::getInstance()->getWorldManager()->getWorldByName($worldName);
+        $this->initializeBorder($settings["border_size"]);
     }
 
     public function getPlugin(): Main{
         return $this->plugin;
     }
 
+    public function getManagerData(){
+        $a = $this->plugin->getWorldData($this->getBorderWorldName());
+        return $a;
+    }
+
     public function getBorderWorld(): ?World{
         return $this->borderWorld;
     }
 
-    public function getBorderX(): ?int{
-        return $this->x;
+    public function getBorderWorldName(): ?string{
+        return $this->borderWorld->getFolderName();
     }
 
-    public function getBorderZ(): ?int{
+    public function getBorderX(): ?int{
         return $this->x;
     }
 
@@ -53,8 +61,12 @@ class Manager implements Listener {
         return $this->borderWorld->getHighestBlockAt($this->x, $this->z);
     }
 
+    public function getBorderZ(): ?int{
+        return $this->x;
+    }
+
     public function getBorderRadius(): ?int{
-        return $this->radius;
+        return $this->radius ?? null;
     }
 
     public function getBorderSize(): ?string{
@@ -62,45 +74,83 @@ class Manager implements Listener {
         return "§7{$size}§r§6x§7{$size}";
     }
 
-    public function getBorderTeleportRadius(): float|int{
-        return $this->plugin->getConfig()->get("teleport-radius");
+    public function getBorderTeleportRadius(): float|int|null{
+        $data = $this->plugin->getWorldData($this->getBorderWorldName());
+        return $data["teleport_radius"] ?? 2.0;
     }
 
-    # todo api system
+    public function hasParticleSystem(): bool{
+        $data = $this->plugin->getWorldData($this->getBorderWorldName());
+        return $data["particle_system"] ?? false;
+    }
+
+    public function getBorderBlockName(){
+        $data = $this->plugin->getWorldData($this->getBorderWorldName());
+        return $data["border_blockName"];
+    }
+
+    public function hasBorderBlockData(){
+        $data = $this->plugin->getWorldData($this->getBorderWorldName());
+        $v = $data["border_blockData"];
+        if($v !== "none" || $v === null){
+            $text = "Yes, Block Color: {$v}";
+            return $text;
+        }else{
+            $text = "No, its set to null";
+            return $text;
+        }
+    }
+
     public function createBorderAABB(): ?AxisAlignedBB{
         $v1 = new Vector3($this->minX, -63, $this->minZ);
         $v2 = new Vector3($this->maxX, 319, $this->maxZ);
         return $this->getPlugin()->getUtils()->createAxisAlignedBB($v1, $v2);
     }
 
-    # todo api system
-    public function setBorderSize(int $radius){
-        $this->radius = $radius;
-        $worldName = $this->plugin->getConfig()->get("world-foldername", "world");
-        $this->borderWorld = Server::getInstance()->getWorldManager()->getWorldByName($worldName);
-        $this->x = $this->borderWorld->getSpawnLocation()->asVector3()->getFloorX();
-        $this->z = $this->borderWorld->getSpawnLocation()->asVector3()->getFloorZ();
+    public function initializeBorder(int $size){
+        $this->radius = $size;
+        $this->x = $this->borderWorld->getSpawnLocation()->asVector3()->floor()->getFloorX();
+        $this->z = $this->borderWorld->getSpawnLocation()->asVector3()->floor()->getFloorZ();
         $this->minX = (int) -$this->radius;
         $this->maxX = (int) $this->radius;
         $this->minZ = (int) -$this->radius;
         $this->maxZ = (int) $this->radius;
     }
 
-    # todo api system
-    public function updateBorder(int $radius, World $world){
-        $this->radius = $radius;
-        $this->borderWorld = $world;
-        $this->x = $this->borderWorld->getSpawnLocation()->asVector3()->getFloorX();
-        $this->z = $this->borderWorld->getSpawnLocation()->asVector3()->getFloorZ();
-        $this->minX = (int) -$radius;
-        $this->maxX = (int) $radius;
-        $this->minZ = (int) -$radius;
-        $this->maxZ = (int) $radius;
+    public function updateBorder(int $size){
+        $this->initializeBorder($size);
+    }
+
+    public function shrinkBorder(Player $player, int $from, int $to, int $speed): void{
+        $task = new class($this, $player, $from, $to) extends Task {
+            private $manager;
+            private $player;
+            private $from;
+            private $to;
+            public function __construct(Manager $manager, Player $player, int $from, int $to) {
+                $this->manager = $manager;
+                $this->player = $player;
+                $this->from = $from;
+                $this->to = $to;
+            }
+            public function onRun() : void{
+                $currentSize = $this->manager->getBorderRadius();
+                if($currentSize > $this->to) {
+                    $newSize = $currentSize - 1;
+                    $this->manager->updateBorder($newSize);
+                } else {
+                    $this->player->sendMessage(Main::PREFIX."Border has reached the targeted size.");
+                    throw new CancelTaskException();
+                }
+            }
+        };
+        $this->getPlugin()->getScheduler()->scheduleRepeatingTask($task, 20 * $speed);
     }
 
     public function isInsideBorder(Position $position): bool{
-        $x = $position->asVector3()->getFloorX();
-        $z = $position->asVector3()->getFloorZ();
+        $vec = $position->asVector3()->floor();
+        $x = $vec->getFloorX();
+        $z = $vec->getFloorZ();
         return $x >= $this->minX && $x <= $this->maxX && $z >= $this->minZ && $z <= $this->maxZ;
     }
 
@@ -108,20 +158,19 @@ class Manager implements Listener {
         return !$this->isInsideBorder($position);
     }
 
-    public function getDistanceFromBorder(Position $position): ?float{
-        $x = $position->asVector3()->getFloorX();
-        $z = $position->asVector3()->getFloorZ();
+    public function getDistanceFromBorder(Position $position): float|int|null{
+        $x = $position->asVector3()->floor()->getFloorX();
+        $z = $position->asVector3()->floor()->getFloorZ();
         $distanceX = min(abs($x - $this->minX), abs($x - $this->maxX));
         $distanceZ = min(abs($z - $this->minZ), abs($z - $this->maxZ));
         return min($distanceX, $distanceZ);
     }
 
-    # todo api system
     public function checkPosition(Position $position): Position{
-        $x = $position->asVector3()->getFloorX();
-        $y = $position->asVector3()->getFloorY();
-        $z = $position->asVector3()->getFloorZ();
-        $range = $this->plugin->getConfig()->get("teleport-radius", 2.0);
+        $x = $position->asVector3()->floor()->getFloorX();
+        $y = $position->asVector3()->floor()->getFloorY();
+        $z = $position->asVector3()->floor()->getFloorZ();
+        $range = $this->getBorderTeleportRadius();
         if($x <= $this->minX){
             $x = (int)($this->minX + $range);
         }elseif($x >= $this->maxX){
@@ -137,20 +186,27 @@ class Manager implements Listener {
     }
 
     public function checkBorderWall(Player $player){
+        $world = $this->borderWorld;
+        $playerPos = $player->getPosition()->asVector3()->floor();
         $removeBlocks = $this->previousBlocks;
         $blocksPos = [];
-        $world = $this->borderWorld;
-        $playerPos = $player->getPosition()->asVector3();
         foreach($this->fetchBorderLocation($world, $playerPos) as $nearbyBlock){
             $pos = Position::fromObject($nearbyBlock, $world);
-            if(isset($removeBlocks[$pos->__toString()])){
-                unset($removeBlocks[$pos->__toString()]);
+            $blockPosString = $pos->__toString();
+            $blocksPos[$blockPosString] = $pos;
+            if(isset($removeBlocks[$blockPosString])){
+                unset($removeBlocks[$blockPosString]);
             }
-            $blocksPos[$pos->__toString()] = $pos;
-            $this->getPlugin()->getUtils()->createBorderWall($player, $pos);
+            $data = $this->getManagerData();
+            if($data["particle_system"] === true){
+                for($i = 0; $i <= 1; ++$i){
+                    $this->getPlugin()->getUtils()->createParticleWall($player, $pos);
+                }
+            }else{
+                $this->getPlugin()->getUtils()->createBorderWall($player, $pos);
+            }
         }
         $this->previousBlocks = $blocksPos;
-
         $this->getPlugin()->getScheduler()->scheduleDelayedTask(new class($this, $removeBlocks, $player, $world) extends Task{
             private $manager;
             private $removeBlocks;
@@ -164,46 +220,78 @@ class Manager implements Listener {
             }
             public function onRun() : void{
                 foreach($this->removeBlocks as $blockPos){
-                    $block = $this->world->getBlock($blockPos->asVector3());
+                    $block = $this->world->getBlock($blockPos->asVector3()->floor());
                     $this->manager->getPlugin()->getUtils()->resetBlocks($this->player, $block, $blockPos);
                 }
+                $this->removeBlocks = [];
             }
-        }, 2 * 20); # todo adding it to config & settings
+        }, 2 * 20);
     }
 
     public function onPlayerMove(PlayerMoveEvent $event): void{
         $player = $event->getPlayer();
         $to = $event->getTo()->asPosition();
-        if($player->getWorld()->getFolderName() === $this->borderWorld->getFolderName()){
+        $uuid = $player->getUniqueId()->toString();
+        if ($this->nearBorder[$uuid] ?? false && $this->isPositionChanged($player, $to)) {
+            $this->nearBorder[$uuid] = false;
+        }
+        if($this->borderWorld !== null && $player->getWorld()->getFolderName() === $this->getBorderWorldName()){
+            if(isset($this->nearBorder[$uuid]) && $this->nearBorder[$uuid]){
+                return;
+            }
             if(!$this->isInsideBorder($to)){
-                $player->teleport($this->checkPosition($to));
                 $this->getPlugin()->getUtils()->sendWallBlockSound($player);
-                # todo adding it to config & settings
+                $player->teleport($this->checkPosition($to));
                 $player->sendTitle("§r§l§6»§r §l§4Bor§fder §r§l§6«§r", "§eYou can not exit the §r§4Bor§cder§r§5!§r");
                 return;
             }
-            # todo adding it to config & settings
             $borderDistance = $this->getDistanceFromBorder($to);
             if($borderDistance >= 0.0 && $borderDistance <= 2.0){
+                if (!$this->isCooldownExpired($uuid)) {
+                    return;
+                }
                 $this->checkBorderWall($player);
+                $this->nearBorder[$uuid] = true;
+            }else{
+                unset($this->nearBorder[$uuid]);
             }
         }
     }
 
-    # Ignore this its for checkBorderWall
+    public function isPositionChanged(Player $player, Position $to): bool {
+        $currentPos = $player->getPosition()->asVector3()->floor();
+        return $currentPos->getX() !== $to->asVector3()->floor()->getX() || $currentPos->getY() !== $to->asVector3()->floor()->getY() || $currentPos->getZ() !== $to->asVector3()->floor()->getZ();
+    }
+
+    public function isCooldownExpired(string $uuid): bool {
+        $currentTime = microtime(true);
+        if (!isset($this->lastBorderCheck[$uuid])) {
+            $this->lastBorderCheck[$uuid] = $currentTime;
+            return true;
+        }
+        $lastCheckTime = $this->lastBorderCheck[$uuid];
+        $cooldown = 0.40;
+        if ($currentTime - $lastCheckTime >= $cooldown) {
+            $this->lastBorderCheck[$uuid] = $currentTime;
+            return true;
+        }
+        return false;
+    }
+
     public function fetchBorderLocation(World $world, Vector3 $vec): \Generator{
         $radius = 1;
         $borderX = $this->x;
         $borderZ = $this->z;
+        $vector = $vec->floor();
         for($x = -$radius; $x <= $radius; $x++){
             for($z = -$radius; $z <= $radius; $z++){
                 $borderPosX = min(max($borderX + $x, $this->minX), $this->maxX);
                 $borderPosZ = min(max($borderZ + $z, $this->minZ), $this->maxZ);
                 for($y = 0; $y <= 2; $y++){
-                    if($this->isInsideBorder($cPos = Position::fromObject($vec->add($borderPosX, $y, $borderPosZ), $world))){
+                    if($this->isInsideBorder($cPos = Position::fromObject($vector->add($borderPosX, $y, $borderPosZ), $world))){
                         continue;
                     }
-                    yield $cPos->asVector3();
+                    yield $cPos->asVector3()->floor();
                 }
             }
         }

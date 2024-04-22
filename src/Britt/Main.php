@@ -6,10 +6,11 @@ namespace Britt;
 
 use pocketmine\plugin\PluginBase;
 use pocketmine\event\Listener;
+use pocketmine\utils\Config;
+use pocketmine\event\HandlerListManager;
 use Britt\Manager;
 use Britt\PluginUtils;
-use Britt\Commands\BorderSettingsCommand;
-use Britt\Commands\BorderViewCommand;
+use Britt\Commands\BorderCommand;
 use Throwable;
 
 class Main extends PluginBase implements Listener{
@@ -18,10 +19,11 @@ class Main extends PluginBase implements Listener{
     public static $instance;
     public Manager $manager;
     public PluginUtils $pluginUtils;
-    private $commands;
+    public Config $worldsConfig;
+    public $worldManager = [];
 
     public function onLoad(): void{
-        self::$instance = $this; 
+        self::$instance = $this;
     }
 
     public static function getInstance(): self{
@@ -32,18 +34,9 @@ class Main extends PluginBase implements Listener{
         $this->getServer()->getLogger()->info(self::PREFIX."-----------------------");
         $this->getServer()->getLogger()->info(self::PREFIX."Loading Border Plugin...");
         $this->getServer()->getLogger()->info(self::PREFIX."-----------------------");
-        
-        $this->saveDefaultConfig();
-        $this->saveResource("config.yml");
-        try{
-            $this->manager = new Manager($this);
-            $this->getServer()->getPluginManager()->registerEvents($this, $this);
-            $this->getServer()->getPluginManager()->registerEvents($this->manager, $this);
-            $this->getServer()->getLogger()->info(self::PREFIX."Loaded Border Manager");
-        }catch(Throwable $e){
-            $this->getServer()->getLogger()->error(self::PREFIX."Failed to load Border Manager!");
-            $this->getServer()->getLogger()->error(self::PREFIX."Error: ".$e->getMessage());
-        }
+        $this->getServer()->getPluginManager()->registerEvents($this, $this);
+        $this->saveResource("worlds.json");
+        $this->worldsConfig  = new Config($this->getDataFolder() . "worlds.json", Config::JSON);
         try{
             $this->pluginUtils = new PluginUtils($this);
             $this->getServer()->getLogger()->info(self::PREFIX."Loaded PluginUtils");
@@ -52,40 +45,84 @@ class Main extends PluginBase implements Listener{
             $this->getServer()->getLogger()->error(self::PREFIX."Error: ".$e->getMessage());
         }
         try{
-            $this->commands = [new BorderSettingsCommand($this), new BorderViewCommand($this)];
-            $this->registerCommands();
+            $this->getServer()->getCommandMap()->register("wbd", new BorderCommand($this));
             $this->getServer()->getLogger()->info(self::PREFIX."Loaded Commands");
         }catch(Throwable $e){
             $this->getServer()->getLogger()->error(self::PREFIX."Failed to load Commands!");
             $this->getServer()->getLogger()->error(self::PREFIX."Error: ".$e->getMessage());
         }
+        $this->initializeWorlds();
         $this->getServer()->getLogger()->info(self::PREFIX."-----------------------");
         $this->getServer()->getLogger()->info(self::PREFIX."Border Plugin has been Enabled!");
         $this->getServer()->getLogger()->info(self::PREFIX."-----------------------");
-        $this->getServer()->getLogger()->info(self::PREFIX."Border Settings:-");
-        $this->getServer()->getLogger()->info(self::PREFIX."Size: {$this->getManager()->getBorderSize()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."Center XYZ:-");
-        $this->getServer()->getLogger()->info(self::PREFIX."X: {$this->getManager()->getBorderX()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."Y: {$this->getManager()->getBorderY()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."Z: {$this->getManager()->getBorderZ()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."World Name: {$this->getManager()->getBorderWorld()->getFolderName()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."Block Name: {$this->getUtils()->getBorderBlockName()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."Block has BlockData: {$this->getUtils()->hasBorderBlockData()}");
-        $this->getServer()->getLogger()->info(self::PREFIX."-----------------------");
     }
 
-    public function registerCommands(){
-        if(count($this->commands) === 0) return;
-        foreach($this->commands as $command) {
-            $this->getServer()->getCommandMap()->register("border", $command);
+    public function initializeWorlds(): void{
+        foreach($this->getData()->getAll() as $worldName => $worldSettings){
+            $manager = $this->getWorldManager($worldName);
+            if($manager === null || !$this->worldExist($worldName)){
+                $this->initializeWorld($worldName, $worldSettings);
+            }
         }
-    }
-
-    public function getManager(): ?Manager{
-        return $this->manager;
     }
 
     public function getUtils(): ?PluginUtils{
         return $this->pluginUtils;
+    }
+
+    public function getData(): ?Config{
+        return $this->worldsConfig;
+    }
+
+    public function initializeWorld(string $worldName, array $settings): void{
+        $this->worldManager[$worldName] = new Manager($this, $worldName, $settings);
+        $this->getServer()->getPluginManager()->registerEvents($this->worldManager[$worldName], $this);
+        $this->saveWorldSettings($worldName, $settings);
+        $this->getServer()->getLogger()->info(self::PREFIX."Created a new Border on '{$worldName}' world.");
+    }
+
+    public function saveWorldSettings(string $worldName, array $settings): void{
+        $json = $this->getData();
+        $json->set($worldName, [
+            "world_name" => $worldName,
+            "border_size" => $settings["border_size"],
+            "border_blockName" => $settings["border_blockName"],
+            "border_blockData" => $settings["border_blockData"],
+            "teleport_radius" => $settings["teleport_radius"],
+            "particle_system" => $settings["particle_system"]
+        ]);
+        $json->save();
+    }
+
+    public function worldExist(string $worldName): bool{
+        return $this->getData()->exists($worldName);
+    }
+
+    public function getWorldManager(string $worldName): ?Manager{
+        return $this->worldManager[$worldName] ?? null;
+    }
+
+    public function removeWorldFromConfig(string $worldName): void{
+        if(isset($this->worldManager[$worldName])){
+            HandlerListManager::global()->unregisterAll($this->worldManager[$worldName]);
+            unset($this->worldManager[$worldName]);
+        }
+        $json = $this->getData();
+        $json->remove($worldName);
+        $json->save();
+        $this->getServer()->getLogger()->info(self::PREFIX."Removed '{$worldName}' world from the json list");
+    }
+
+    public function getWorldData(string $worldName): ?array{
+        $settings = $this->getData()->get($worldName);
+        if($settings === null){
+            $this->getServer()->getLogger()->warning(self::PREFIX."Settings for world '{$worldName}' not found.");
+            return null;
+        }
+        return $settings;
+    }
+
+    public function getAllWorlds(): array{
+        return array_keys($this->getData()->getAll());
     }
 }

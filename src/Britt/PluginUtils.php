@@ -10,6 +10,11 @@ use pocketmine\math\Vector3;
 use pocketmine\math\AxisAlignedBB;
 use pocketmine\item\{ItemBlock, ItemTypeIds, VanillaItems, Item, StringToItemParser};
 use pocketmine\block\{Block, VanillaBlocks, utils\DyeColor};
+use pocketmine\network\mcpe\protocol\LevelEventPacket;
+use pocketmine\network\mcpe\protocol\types\LevelEvent;
+use pocketmine\network\mcpe\protocol\types\ParticleIds;
+use pocketmine\world\particle\FloatingTextParticle;
+use pocketmine\color\Color;
 use pocketmine\network\mcpe\convert\TypeConverter;
 use pocketmine\network\mcpe\protocol\{UpdateBlockPacket, types\BlockPosition};
 use pocketmine\network\mcpe\protocol\PlaySoundPacket;
@@ -24,28 +29,26 @@ class PluginUtils{
         $this->plugin = $plugin;
     }
 
-    public function getBorderBlockName(){
-        $name = $this->plugin->getConfig()->get("border-blockName");
-        return $name;
-    }
-
-    public function hasBorderBlockData(){
-        $data = $this->plugin->getConfig()->get("border-blockData", "none") ?? null;
-        if($data !== "none" || $data === null){
-            $text = "Yes, Block Color: {$data}";
-            return $text;
-        }else{
-            $text = "No, its set to null";
-            return $text;
+    public function createParticleWall(Player $player, Position $position){
+        for($i = 0; $i <= 1; ++$i){
+            $vector3 = new Vector3($position->getX(), $position->getY(), $position->getZ());
+            $pk1 = LevelEventPacket::standardParticle(ParticleIds::REDSTONE, 0, $vector3->floor()->add(0.5, 0.5, 0.5));
+            $pk2 = LevelEventPacket::standardParticle(ParticleIds::RISING_RED_DUST, 0, $vector3->floor()->add(0.5, 0.5, 0.5));
+            $player->getNetworkSession()->sendDataPacket($pk1, true);
+            $player->getNetworkSession()->sendDataPacket($pk2, true);
+            // $ft = new FloatingTextParticle("§r§l§6»§r §l§4Bor§fder §r§l§6«§r","");
+            // $ft->setInvisible(false);
+            // $player->getWorld()->addParticle($vector3->floor()->add(0.5, 0.5, 0.5), $ft);
         }
     }
 
     public function createBorderWall(Player $player, Position $position){
-        $data = $this->plugin->getConfig()->get("border-blockData", "none") ?? null;
-        $blockName = $this->plugin->getConfig()->get("border-blockName", "stained_hardened_glass");
+        $data = $this->plugin->getWorldManager($player->getWorld()->getFolderName())->getManagerData();
+        $v = $data["border_blockData"];
+        $blockName = $data["border_blockName"];
         $blockCreate = StringToItemParser::getInstance()->parse($blockName)->getBlock();
-        if($data !== "none" || $data === null){
-            $color = $this->fetchColor($data);
+        if($v !== "none" || $v === null){
+            $color = $this->fetchColor($v);
             $block = $blockCreate->setColor($color)->getStateId();
         }else{
             $block = $blockCreate->getStateId();
@@ -85,7 +88,7 @@ class PluginUtils{
     public function sendWallBlockSound(Player $player): void{
 		$position = $player->getPosition();
 		$player->getNetworkSession()->sendDataPacket(PlaySoundPacket::create(
-			soundName: "random.border", // custom sound
+			soundName: "random.border",
 			x: $position->getX(),
 			y: $position->getY(),
 			z: $position->getZ(),
@@ -135,5 +138,4 @@ class PluginUtils{
                 return null;
         }
     }
-
 }

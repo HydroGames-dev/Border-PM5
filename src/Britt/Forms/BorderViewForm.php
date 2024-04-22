@@ -13,15 +13,16 @@ final class BorderViewForm implements Form{
     public function __construct(private Main $plugin, private Player $player){}
 
 	public function jsonSerialize() : array{
-        $borderRadius= $this->plugin->getManager()->getBorderRadius();
-        $borderSize = $this->plugin->getManager()->getBorderSize();
-        $borderX = $this->plugin->getManager()->getBorderX();
-        $borderZ = $this->plugin->getManager()->getBorderZ();
-        $borderY = $this->plugin->getManager()->getBorderY();
-        $borderTeleportRadius = $this->plugin->getManager()->getBorderTeleportRadius();
-        $borderBlockName = $this->plugin->getUtils()->getBorderBlockName();
-        $borderBlockData = $this->plugin->getUtils()->hasBorderBlockData();
-        $borderWorld = $this->plugin->getManager()->getBorderWorld()->getFolderName() ?? "world";
+        $world = $this->player->getWorld()->getFolderName();
+        $borderRadius= $this->plugin->getWorldManager($world)->getBorderRadius();
+        $borderSize = $this->plugin->getWorldManager($world)->getBorderSize();
+        $borderX = $this->plugin->getWorldManager($world)->getBorderX();
+        $borderZ = $this->plugin->getWorldManager($world)->getBorderZ();
+        $borderY = $this->plugin->getWorldManager($world)->getBorderY();
+        $borderTeleportRadius = $this->plugin->getWorldManager($world)->getBorderTeleportRadius();
+        $borderBlockName = $this->plugin->getWorldManager($world)->getBorderBlockName();
+        $borderBlockData = $this->plugin->getWorldManager($world)->hasBorderBlockData();
+        $borderWorld = $this->plugin->getWorldManager($world)->getBorderWorld()->getFolderName() ?? "world";
         return [
             "type" => "form",
             "title" => "§l§4Bor§cder §gSettings Viewer",
@@ -40,7 +41,7 @@ final class BorderViewForm implements Form{
 
     public function handleResponse(Player $player, $data) : void{
         if ($data !== null) {
-            // exit
+            
         }
 	}
 }

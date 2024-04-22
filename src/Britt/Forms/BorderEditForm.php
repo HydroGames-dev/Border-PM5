@@ -9,7 +9,7 @@ use pocketmine\Server;
 use pocketmine\form\Form;
 use Britt\Main;
 
-final class BorderSettingsForm implements Form{
+final class BorderEditForm implements Form{
 
     public function __construct(private Main $plugin, private Player $player){}
 
@@ -25,9 +25,9 @@ final class BorderSettingsForm implements Form{
 			"lime",
 			"pink",
 			"gray",
-			"light_gray",
 			"cyan",
 			"purple",
+			"light_gray",
 			"blue",
 			"brown",
 			"green",
@@ -44,11 +44,6 @@ final class BorderSettingsForm implements Form{
                 ],
 				[
 					"type" => "input",
-					"text" => "§3Border World§8:§r",
-					"default" => "world"
-				],
-				[
-					"type" => "input",
 					"text" => "§3Border Block Name§8:§r",
 					"default" => "stained_hardened_glass"
 				],
@@ -63,6 +58,11 @@ final class BorderSettingsForm implements Form{
                     "text" => "§3Border Teleport Point§8:§r",
                     "default" => "2.0"
                 ],
+				[
+                    "type" => "toggle",
+                    "text" => "§3Enable Particle System§r",
+                    "default" => false
+                ]
 			]
         ];
     }
@@ -76,24 +76,25 @@ final class BorderSettingsForm implements Form{
 		}else{
 			$size = (int) 1000;
 		}
-		if($data[4] <= 16.0){
-			$teleportRadius = (int) $data[4] ?? 2.0;
+		if($data[3] <= 16.0){
+			$teleportRadius = (int) $data[3] ?? 2.0;
 		}else{
 			$teleportRadius = 2.0;
 		}
-        $worldName = (string) $data[1] ?? "world";
-		$blockName = (string) $data[2] ?? "stained_hardened_glass";
-		$blockColor = $this->fetchColorByInt($data[3]) ?? "red";
-		$this->plugin->getConfig()->set("border-size", $size);
-		$this->plugin->getConfig()->set("world-foldername", $worldName);
-		$this->plugin->getConfig()->set("border-blockName", $blockName);
-		$this->plugin->getConfig()->set("border-blockData", $blockColor);
-		$this->plugin->getConfig()->set("teleport-radius", $teleportRadius);
-        $this->plugin->getConfig()->save();
-        $this->plugin->getConfig()->reload();
-		$world = Server::getInstance()->getWorldManager()->getWorldByName($worldName);
-		$this->plugin->getManager()->updateBorder($size, $world);
-        $player->sendMessage(Main::PREFIX."§aUpdated Border Settings");
+		$bool = (bool) $data[4];
+        $worldName = $player->getWorld()->getFolderName();
+		$blockName = (string) $data[1] ?? "stained_hardened_glass";
+		$blockColor = $this->fetchColorByInt($data[2]) ?? "red";
+		$this->plugin->initializeWorld($worldName, [
+			"world_name" => $worldName,
+            "border_size" => $size,
+            "border_blockName" => $blockName,
+            "border_blockData" => $blockColor,
+            "teleport_radius" => $teleportRadius,
+            "particle_system" => $bool
+        ]);
+		$this->plugin->getWorldManager($worldName)->updateBorder($size);
+        $player->sendMessage(Main::PREFIX."§aUpdated Border Settings for world: {$worldName}");
 	}
 
 	public function fetchColorByInt(int $num): ?string{
