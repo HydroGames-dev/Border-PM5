@@ -48,39 +48,4 @@ use the sound name `random.border` if you are using `PlaySoundPacket`.
 
 #### 🔗 API Methods
 
-> `Main::getInstance()->getManager()->getBorderX()`
-
-> `Main::getInstance()->getManager()->getBorderY()`
-
-> `Main::getInstance()->getManager()->getBorderZ()`
-
-> `Main::getInstance()->getManager()->getBorderSize()`
-
-> `Main::getInstance()->getManager()->getBorderWorld()`
-
-> `Main::getInstance()->getUtils()->getBorderBlockName()`
-
-> `Main::getInstance()->getUtils()->hasBorderBlockData()`
-
-> `Main::getInstance()->getManager()->getBorderTeleportRadius()`
-
-> `Main::getInstance()->getManager()->createBorderAABB()`
-
-> `Main::getInstance()->getManager()->setBorderSize(int $size)`
-
-> `Main::getInstance()->getManager()->updateBorder(int $size, World $world)`
-
-> `Main::getInstance()->getManager()->isInsideBorder(Position $pos)`
-- (use `Player->getPosition()`)
-> `Main::getInstance()->getManager()->isOutsideBorder(Position $pos)`
-
-> `Main::getInstance()->getManager()->getDistanceFromBorder(Position $pos)`
-
-> `Main::getInstance()->getManager()->checkPosition(Position $pos)`
-- does the teleportion if player goes outside the border range, so they cant bypass aka go beyond the border.
-
-> `Main::getInstance()->getManager()->checkBorderWall(Player $player)`
-- check if player is near the border and send the border wall.
-
-> `Main::getInstance()->getUtils->sendWallBlockSound(Player)`
-- use this to send the custom sound to the player.
+> Todo API methods
