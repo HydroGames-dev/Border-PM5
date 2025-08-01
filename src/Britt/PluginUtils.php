@@ -92,7 +92,7 @@ class PluginUtils{
 			x: $position->getX(),
 			y: $position->getY(),
 			z: $position->getZ(),
-			volume: 1.0,
+			volume: 0.50,
 			pitch: 1.0
 		), true);
 	}
