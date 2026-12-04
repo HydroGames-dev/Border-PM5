@@ -10,6 +10,8 @@ PLUGIN_PHAR="$(realpath "$2")"
 DATA_DIR="$(pwd)/smoke-test"
 PLUGINS_DIR="$DATA_DIR/plugins"
 LOG="$DATA_DIR/server.log"
+#replies to console commands are printed, not logged
+CONSOLE="$DATA_DIR/console.log"
 
 rm -rf "$DATA_DIR"
 mkdir -p "$PLUGINS_DIR"
@@ -56,13 +58,13 @@ console | timeout 300 php "$SERVER_PHAR" \
 	--data="$DATA_DIR" \
 	--plugins="$PLUGINS_DIR" \
 	--anonymous-statistics.enabled=0 \
-	--auto-report.enabled=0
-status=$?
+	--auto-report.enabled=0 2>&1 | tee "$CONSOLE"
+status=${PIPESTATUS[1]}
 
 failed=0
 check() {
-	if ! grep -q -- "$1" "$LOG"; then
-		echo "::error::Expected \"$1\" in the server log ($2)"
+	if ! cat "$LOG" "$CONSOLE" | grep -q -- "$1"; then
+		echo "::error::Expected \"$1\" in the server output ($2)"
 		failed=1
 	fi
 }

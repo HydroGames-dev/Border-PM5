@@ -92,7 +92,8 @@ command:
   unknown: "&cUnknown sub-command \"{command}\". Use &f/{label} help&c to see them all."
 help:
   header: "&6--- &4&lWorld &f&lBorder&r&6 help ---"
-  line: "&e/{label}{command} &7{usage}&8 - &f{description}"
+  # {usage} starts with a space when the command has arguments
+  line: "&e/{label}{command}&7{usage}&8 - &f{description}"
   console: "&7From the console, [world] defaults to the server's default world."
   menu: "Open the border menu"
   info: "Show a border's details"

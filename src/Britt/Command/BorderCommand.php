@@ -233,7 +233,7 @@ final class BorderCommand extends Command implements PluginOwned{
 			$sender->sendMessage($lang->tr($sender, "help.line", [
 				"label" => $label,
 				"command" => $name === "menu" ? "" : " " . $name,
-				"usage" => $usage,
+				"usage" => $usage !== "" ? " " . $usage : "",
 				"description" => $lang->tr($sender, "help." . $name)
 			]));
 		}
