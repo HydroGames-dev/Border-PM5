@@ -1,0 +1,3 @@
+# Keep the setup scripts runnable when the repository is checked out on another system
+*.sh text eol=lf
+*.cmd text eol=crlf

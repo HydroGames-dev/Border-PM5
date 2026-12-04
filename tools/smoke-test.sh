@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts PocketMine-MP.phar (Axolotl-PM) with Border-PM5.phar, runs /border commands from the console and checks the
-# server log. Used by CI; needs a PocketMine-MP PHP binary on the PATH.
+# server log. Used by CI and setup.sh --test; needs a PocketMine-MP PHP binary on the PATH.
 #
 # Usage: tools/smoke-test.sh <PocketMine-MP.phar> <Border-PM5.phar>
 set -u
@@ -50,7 +50,14 @@ console() {
 	echo "stop"
 }
 
-console | timeout 300 php "$SERVER_PHAR" \
+#stop the server if it hangs (macOS has no timeout command)
+if command -v timeout > /dev/null; then
+	TIMEOUT=(timeout 300)
+else
+	TIMEOUT=(perl -e 'alarm shift; exec @ARGV' 300)
+fi
+
+console | "${TIMEOUT[@]}" php "$SERVER_PHAR" \
 	--no-wizard \
 	--disable-ansi \
 	--disable-readline \
@@ -69,7 +76,7 @@ check() {
 	fi
 }
 
-if [ $status -ne 0 ]; then
+if [ "$status" -ne 0 ]; then
 	echo "::error::The server exited with status $status"
 	failed=1
 fi

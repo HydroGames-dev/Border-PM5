@@ -55,44 +55,81 @@ jobs:
         run: php $PM_EXTENSIONS vendor/bin/phpunit
 
   server:
-    name: Build the phar and run it on Axolotl-PM
-    runs-on: ubuntu-latest
+    name: Set up and run Axolotl-PM (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # lets the setup scripts ask GitHub which PHP binaries there are without being rate limited
+      GITHUB_TOKEN: ${{ github.token }}
 
     steps:
       - uses: actions/checkout@v4
 
-      # The PHP binary PocketMine-MP servers use, with all the extensions they need.
-      - name: Set up PocketMine-MP's PHP
-        uses: axolotl-pm/setup-php-action@1.0.0
-        with:
-          php-version: "8.4"
-          install-path: "./bin"
-          pm-version-major: "5"
+      # Downloads PocketMine-MP's PHP binary and Axolotl-PM and builds the plugin into .server/plugins. --dev also runs
+      # PHPStan and PHPUnit with that PHP; --test starts the server and runs /border commands (tools/smoke-test.sh).
+      - name: setup.sh --dev --test
+        if: runner.os == 'Linux'
+        run: ./setup.sh --dev --test
+
+      - name: setup.sh --test
+        if: runner.os == 'macOS'
+        run: ./setup.sh --test
+
+      - name: setup.cmd -NoStart -Dev
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: setup.cmd -NoStart -Dev
+
+      - name: Start the server and run /border commands
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .server
+        run: |
+          $env:PHPRC = ""
+          Set-Content -Path commands.txt -Value "border list", "border info", "border radius 60", "border reload", "stop"
+          $server = Start-Process -FilePath bin\php\php.exe -NoNewWindow -PassThru `
+            -ArgumentList "PocketMine-MP.phar", "--no-wizard", "--disable-ansi", "--debug.level=2", "--anonymous-statistics.enabled=0", "--auto-report.enabled=0" `
+            -RedirectStandardInput commands.txt -RedirectStandardOutput console.log -RedirectStandardError errors.log
+          if (-not $server.WaitForExit(300000)) {
+            Stop-Process -Id $server.Id -Force
+            Write-Host "::error::The server didn't stop"
+          }
+          Get-Content console.log, errors.log
+          $failed = $false
+          foreach ($expected in "Enabling Border-PM5", "Created a 101 x 101 border around the spawn", "is now 121 x 121", "Reloaded config.yml") {
+            if (-not (Select-String -Path console.log, server.log -SimpleMatch -Quiet -Pattern $expected)) {
+              Write-Host "::error::Expected `"$expected`" in the server output"
+              $failed = $true
+            }
+          }
+          if (Select-String -Path server.log -Quiet -Pattern '/(ERROR|CRITICAL|EMERGENCY)\]') {
+            Write-Host "::error::The server log has errors"
+            $failed = $true
+          }
+          if ($failed) { exit 1 }
 
       - name: Check the generated particle effects are up to date
+        if: runner.os == 'Linux'
         run: |
-          php tools/build-pack.php
+          .server/bin/php7/bin/php tools/build-pack.php
           git diff --exit-code -- pack/BorderPack/particles
 
-      - name: Build Border-PM5.phar
-        run: php -d phar.readonly=0 tools/build-phar.php
-
-      - name: Download the latest Axolotl-PM
-        run: curl -fsSL --retry 3 -o PocketMine-MP.phar https://github.com/axolotl-pm/PocketMine-MP/releases/latest/download/PocketMine-MP.phar
-
-      - name: Start the server with the plugin and run /border commands
-        run: tools/smoke-test.sh PocketMine-MP.phar Border-PM5.phar
-
       - name: Upload Border-PM5.phar
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: Border-PM5
-          path: Border-PM5.phar
+          path: .server/plugins/Border-PM5.phar
 
       - name: Upload the server log
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: server-logs
-          path: smoke-test/*.log
+          name: server-logs-${{ runner.os }}
+          path: |
+            .server/smoke-test/*.log
+            .server/*.log
           if-no-files-found: ignore

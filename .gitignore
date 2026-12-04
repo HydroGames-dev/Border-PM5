@@ -1,3 +1,6 @@
+# The test server set up by setup.sh and setup.cmd
+/.server/
+
 # Built and downloaded by tools/build-phar.php and tools/smoke-test.sh
 /Border-PM5.phar
 /PocketMine-MP.phar

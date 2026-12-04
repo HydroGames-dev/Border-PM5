@@ -39,6 +39,35 @@ replaces the old BorderSound pack if you installed that one yourself. If you'd r
 `resource-pack.auto-register: false` in the config. Players who decline resource packs don't see the particles;
 set `wall.style: blocks` or `both` so they still see a wall.
 
+## 🚀 Test server in one command
+`setup.sh` (Linux and macOS) and `setup.cmd` (Windows) set up a local Axolotl-PM server with the plugin and start it.
+They download PocketMine-MP's PHP binary and the latest Axolotl-PM, build `Border-PM5.phar` from the source and put
+it in the server's `plugins` folder. Everything goes in the `.server` folder, so nothing is installed system-wide.
+
+```sh
+git clone https://github.com/HydroGames-dev/Border-PM5.git
+cd Border-PM5
+./setup.sh
+```
+On Windows, download the repository (or clone it) and double-click `setup.cmd`, or run it from a terminal.
+
+Then join with Minecraft: Bedrock Edition at `localhost`, port `19132`. Type `op <your name>` in the server console to
+use `/border` in-game, and `stop` to stop the server. Run the script again after changing the code: it rebuilds the
+plugin and starts the server again, reusing what it downloaded.
+
+| setup.sh | setup.cmd | |
+|---|---|---|
+| `--no-start` | `-NoStart` | Install and build only, don't start the server. |
+| `--update` | `-Update` | Download the latest Axolotl-PM and PHP binary again. |
+| `--dev` | `-Dev` | Also install Composer and the development tools, then run PHPStan and PHPUnit. |
+| `--test` | | Run the smoke test instead of an interactive server: start it, run `/border` commands and check the output. |
+| `--php-version 8.3` | `-PhpVersion 8.3` | PHP version to download (default 8.4). |
+| `--php <path>` | `-Php <path>` | Use your own PHP binary (it needs PocketMine-MP's extensions). |
+| `--dir <path>` | `-Dir <path>` | Install the server somewhere else. |
+
+`setup.sh` needs `curl` and `tar`. On Windows, PHP needs the
+[Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe); the script tells you if it's missing.
+
 ## ⌨️ Commands
 `/border` can also be used as `/bd` or `/worldborder`. `[world]` defaults to the world you are in
 (the default world from the console).
@@ -218,6 +247,9 @@ public function onPushBack(BorderPushBackEvent $event) : void{
 ```
 
 ## 🛠 Development
+`./setup.sh --dev --no-start` (or `setup.cmd -Dev -NoStart`) installs everything and runs PHPStan and PHPUnit with
+PocketMine-MP's PHP binary, which has all the extensions they need.
+
 Static analysis and tests run against Axolotl-PM from the `tools` folder:
 ```sh
 cd tools
@@ -233,8 +265,10 @@ Other tools (run them with the PHP binary of a PocketMine-MP server):
 - `php tools/build-pack.php` regenerates the particle effects and texture in `pack/BorderPack` and rebuilds
   `resources/BorderPack.zip`. Edit the pack there, not the zip.
 - `tools/smoke-test.sh PocketMine-MP.phar Border-PM5.phar` starts a server with the plugin, runs `/border` commands
-  from the console and checks the log. GitHub Actions runs it against the latest Axolotl-PM release and uploads the
-  phar as a build artifact.
+  from the console and checks the log (`./setup.sh --test` runs it on the test server).
+
+GitHub Actions runs the setup scripts on Linux, macOS and Windows against the latest Axolotl-PM release, starts the
+server with the plugin, and uploads the phar as a build artifact.
 
 ### 📜 Changelog
 See [CHANGELOG.md](CHANGELOG.md).

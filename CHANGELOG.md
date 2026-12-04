@@ -24,6 +24,9 @@ Also runs on PocketMine-MP 5.33 or newer.
 - Players far from any border cost a few comparisons per block moved.
 
 ### Added
+- **One-command test server**: `setup.sh` (Linux, macOS) and `setup.cmd` (Windows) download PocketMine-MP's PHP and
+  the latest Axolotl-PM, build the plugin, install it and start the server. `--dev` also installs the development
+  tools and runs PHPStan and PHPUnit; `--test` runs a smoke test.
 - **Round borders**: `shape: circle` (`/border shape circle`, or the menu). Walls, particles, push-back, protection and
   pre-generation all follow the circle.
 - **Glowing particle wall**: soft "glare" particles and sparkles in the wall's colour along the edge, from the bundled
