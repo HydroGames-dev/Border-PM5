@@ -5,7 +5,7 @@ version: 1.0.0
 # Tested against Axolotl-PM 5.51.x (Minecraft: Bedrock Edition 1.26.60).
 api: 5.33.0
 main: Britt\Main
-description: A customisable world border with a client-side wall, timed resizes and an in-game menu.
+description: A customisable square or round world border with a glowing wall, shrink schedules, a boss bar countdown and an in-game menu.
 website: "https://github.com/HydroGames-dev/Border-PM5"
 permissions:
   border.view:
@@ -16,4 +16,4 @@ permissions:
     description: "Allows using /border to create, change and delete borders"
   border.bypass:
     default: false
-    description: "Lets the player cross borders freely (the wall is not shown to them)"
+    description: "Lets the player cross every border freely (the wall is not shown to them). Use border.bypass.<world> for one world"

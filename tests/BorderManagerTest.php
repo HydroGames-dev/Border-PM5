@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Britt\Tests;
 
 use Britt\Border\BorderManager;
+use Britt\Border\BorderShape;
+use Britt\Border\ScheduleStep;
 use Britt\Config\Settings;
+use Britt\Lang\Lang;
 use Britt\Main;
 use PHPUnit\Framework\TestCase;
 use pocketmine\plugin\PluginBase;
@@ -21,6 +24,8 @@ use function unlink;
 
 final class BorderManagerTest extends TestCase{
 
+	private const ANNOUNCEMENTS = ["resize.started", "resize.finished", "schedule.started", "schedule.warning", "schedule.finished", "schedule.stopped"];
+
 	private string $dataFolder;
 	private string $file;
 	private TestLogger $logger;
@@ -35,9 +40,13 @@ final class BorderManagerTest extends TestCase{
 		$plugin = (new \ReflectionClass(Main::class))->newInstanceWithoutConstructor();
 		$this->logger = new TestLogger();
 		(new \ReflectionProperty(PluginBase::class, "logger"))->setValue($plugin, new PluginLogger($this->logger, "Border-PM5"));
-		//resize announcements are turned off: they need a running server to find the players
-		$settings = Settings::fromArray(["messages" => ["resize-started" => "", "resize-finished" => ""]], $this->logger);
-		(new \ReflectionProperty(Main::class, "settings"))->setValue($plugin, $settings);
+		(new \ReflectionProperty(Main::class, "settings"))->setValue($plugin, Settings::fromArray([], $this->logger));
+		//announcements are turned off: they need a running server to find the players
+		$off = [];
+		foreach(self::ANNOUNCEMENTS as $key){
+			$off[$key] = "";
+		}
+		(new \ReflectionProperty(Main::class, "lang"))->setValue($plugin, Lang::fromMessages(["en" => $off]));
 		$this->manager = new BorderManager($plugin, $this->file);
 	}
 
@@ -134,5 +143,42 @@ final class BorderManagerTest extends TestCase{
 		});
 		$this->manager->tick();
 		self::assertFalse($this->manager->hasBorder("b"));
+	}
+
+	public function testScheduleRunsAndIsSaved() : void{
+		$this->writeBorder("world", 100);
+		$this->manager->load();
+		$border = $this->manager->getBorder("world");
+		self::assertNotNull($border);
+		$border->setSchedule([new ScheduleStep(40, 50, 20), new ScheduleStep(20, 10, 0)]);
+		$border->startSchedule();
+		$this->manager->saveIfDirty();
+
+		for($i = 0; $i < 30; ++$i){
+			$this->manager->tick();
+		}
+		self::assertTrue($this->manager->isDirty(), "the countdown is saved with the autosave");
+		self::assertSame(10, $border->getTicksUntilNextStep());
+		$this->manager->save();
+
+		//the countdown carries on after a restart
+		$this->manager->load();
+		$loaded = $this->manager->getBorder("world");
+		self::assertNotNull($loaded);
+		self::assertTrue($loaded->isScheduleRunning());
+		self::assertSame(10, $loaded->getTicksUntilNextStep());
+
+		for($i = 0; $i < 10 + 20 + 20 + 2; ++$i){
+			$this->manager->tick();
+		}
+		self::assertSame(10, $loaded->getRadius());
+		self::assertFalse($loaded->isScheduleRunning());
+		self::assertTrue($loaded->isScheduleFinished());
+	}
+
+	public function testCreateBorderUsesTheDefaultShape() : void{
+		$border = $this->manager->createBorder("world", 20, 0, 0, BorderShape::CIRCLE);
+		self::assertTrue($border->isRound());
+		self::assertSame(BorderShape::SQUARE, $this->manager->createBorder("other", 20, 0, 0)->getShape(), "config.yml defaults to square");
 	}
 }

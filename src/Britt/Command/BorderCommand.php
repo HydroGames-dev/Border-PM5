@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Britt\Command;
 
 use Britt\Border\Border;
+use Britt\Border\BorderShape;
+use Britt\Border\ScheduleStep;
 use Britt\Border\WallBlockParser;
 use Britt\Form\BorderForms;
 use Britt\Main;
+use Britt\Pregen\Pregenerator;
 use Britt\Util\Format;
 use Britt\Util\Parse;
 use pocketmine\command\Command;
@@ -16,39 +19,46 @@ use pocketmine\player\Player;
 use pocketmine\plugin\Plugin;
 use pocketmine\plugin\PluginOwned;
 use pocketmine\utils\ConfigLoadException;
-use pocketmine\utils\TextFormat as TF;
 use function array_shift;
 use function count;
 use function implode;
+use function intdiv;
 use function strtolower;
 
 final class BorderCommand extends Command implements PluginOwned{
 
+	/** Longest time accepted for resizes and schedule waits, in seconds. */
+	public const MAX_SECONDS = 86400;
+
 	/**
-	 * Sub-command => [usage, description, admin only]
-	 * @phpstan-var array<string, array{string, string, bool}>
+	 * Sub-command => [usage, admin only]. Descriptions are the help.<sub-command> messages.
+	 * @phpstan-var array<string, array{string, bool}>
 	 */
 	private const HELP = [
-		"menu" => ["", "Open the border menu", false],
-		"info" => ["[world]", "Show a border's details", false],
-		"list" => ["", "List every border", false],
-		"create" => ["[world] [radius]", "Add a border to a world", true],
-		"edit" => ["[world]", "Edit a border in a menu", true],
-		"radius" => ["<radius> [world]", "Change the size right away", true],
-		"resize" => ["<radius> <time> [world]", "Shrink/grow over time, e.g. 5m", true],
-		"stop" => ["[world]", "Stop a timed resize", true],
-		"center" => ["[<x> <z>] [world]", "Move the centre (default: you)", true],
-		"wall" => ["<block> [colour] [world]", "Change the wall block", true],
-		"toggle" => ["[world]", "Enable or disable a border", true],
-		"tp" => ["[world]", "Teleport to a border's centre", true],
-		"delete" => ["<world>", "Remove a border", true],
-		"reload" => ["", "Reload config.yml and borders.yml", true],
+		"menu" => ["", false],
+		"info" => ["[world]", false],
+		"list" => ["", false],
+		"create" => ["[world] [radius] [square|circle]", true],
+		"edit" => ["[world]", true],
+		"radius" => ["<radius> [world]", true],
+		"resize" => ["<radius> <time> [world]", true],
+		"stop" => ["[world]", true],
+		"center" => ["[<x> <z>] [world]", true],
+		"shape" => ["<square|circle> [world]", true],
+		"wall" => ["<block> [colour] [world]", true],
+		"toggle" => ["[world]", true],
+		"schedule" => ["[add <wait> <radius> <time> | remove <number> | clear] [world]", true],
+		"start" => ["[world]", true],
+		"pregen" => ["[stop] [world]", true],
+		"tp" => ["[world]", true],
+		"delete" => ["<world>", true],
+		"reload" => ["", true],
 	];
 
 	private readonly BorderForms $forms;
 
 	public function __construct(private readonly Main $plugin){
-		parent::__construct("border", "Manage world borders", "/border help", ["bd", "worldborder"]);
+		parent::__construct("border", $plugin->getLang()->tr(null, "command.description"), "/border help", ["bd", "worldborder"]);
 		$this->setPermissions([Main::PERMISSION_VIEW, Main::PERMISSION_ADMIN]);
 		$this->forms = new BorderForms($plugin);
 	}
@@ -65,15 +75,12 @@ final class BorderCommand extends Command implements PluginOwned{
 			return true;
 		}
 		$subCommand = strtolower(array_shift($args) ?? "");
-		$admin = $sender->hasPermission(Main::PERMISSION_ADMIN);
 		$adminOnly = match($subCommand){
-			"create", "add", "edit", "radius", "set", "size", "resize", "shrink", "grow", "stop",
-			"center", "centre", "wall", "toggle", "enable", "on", "disable", "off", "tp", "teleport",
-			"delete", "remove", "reload" => true,
-			default => false
+			"", "menu", "ui", "help", "?", "info", "view", "list" => false,
+			default => true
 		};
-		if($adminOnly && !$admin){
-			$this->error($sender, "You don't have permission to do that.");
+		if($adminOnly && !$sender->hasPermission(Main::PERMISSION_ADMIN)){
+			$this->send($sender, "no-permission");
 			return true;
 		}
 
@@ -93,24 +100,14 @@ final class BorderCommand extends Command implements PluginOwned{
 				break;
 			case "info":
 			case "view":
-				$border = $this->findBorder($sender, $args[0] ?? null);
-				if($border !== null){
-					if($sender instanceof Player){
-						$this->forms->sendInfo($sender, $border->getWorldName());
-					}else{
-						$sender->sendMessage(TF::GOLD . "--- " . TF::WHITE . "Border of " . $border->getWorldName() . TF::GOLD . " ---");
-						foreach(Format::describe($border) as $line){
-							$sender->sendMessage($line);
-						}
-					}
-				}
+				$this->info($sender, $args);
 				break;
 			case "list":
 				$this->sendList($sender);
 				break;
 			case "edit":
 				if(!$sender instanceof Player){
-					$this->error($sender, "Use /$commandLabel radius, center, wall or toggle from the console.");
+					$this->send($sender, "edit.console", ["label" => $commandLabel]);
 					break;
 				}
 				$this->forms->sendEdit($sender, $this->worldName($sender, $args[0] ?? null));
@@ -130,19 +127,14 @@ final class BorderCommand extends Command implements PluginOwned{
 				$this->resize($sender, $commandLabel, $args);
 				break;
 			case "stop":
-				$border = $this->findBorder($sender, $args[0] ?? null);
-				if($border !== null){
-					if(!$border->isResizing()){
-						$this->error($sender, "The border of " . TF::WHITE . $border->getWorldName() . TF::RED . " isn't resizing.");
-						break;
-					}
-					$border->cancelResize();
-					$this->saveAndConfirm($sender, "Stopped resizing. The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " stays " . TF::WHITE . Format::size($border) . TF::GREEN . ".");
-				}
+				$this->stop($sender, $args);
 				break;
 			case "center":
 			case "centre":
 				$this->setCenter($sender, $commandLabel, $args);
+				break;
+			case "shape":
+				$this->setShape($sender, $commandLabel, $args);
 				break;
 			case "wall":
 				$this->setWall($sender, $commandLabel, $args);
@@ -159,103 +151,142 @@ final class BorderCommand extends Command implements PluginOwned{
 						"disable", "off" => false,
 						default => !$border->isEnabled()
 					});
-					$this->saveAndConfirm($sender, "The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is now " . ($border->isEnabled() ? "enabled" : TF::RED . "disabled") . TF::GREEN . ".");
+					$this->save();
+					$this->send($sender, $border->isEnabled() ? "toggle.enabled" : "toggle.disabled", ["world" => $border->getWorldName()]);
 				}
+				break;
+			case "schedule":
+			case "schedules":
+				$this->schedule($sender, $commandLabel, $args);
+				break;
+			case "start":
+				$this->start($sender, $commandLabel, $args);
+				break;
+			case "pregen":
+			case "pregenerate":
+			case "fill":
+				$this->pregen($sender, $commandLabel, $args);
 				break;
 			case "tp":
 			case "teleport":
-				if(!$sender instanceof Player){
-					$this->error($sender, "Only players can teleport.");
-					break;
-				}
-				$border = $this->findBorder($sender, $args[0] ?? null);
-				if($border === null){
-					break;
-				}
-				$world = $border->getWorld();
-				if($world === null){
-					$this->error($sender, "The world " . TF::WHITE . $border->getWorldName() . TF::RED . " isn't loaded.");
-					break;
-				}
-				$sender->teleport($this->plugin->getBorderGuard()->getCenterLocation($border, $world));
-				$this->success($sender, "Teleported to the centre of the border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . ".");
+				$this->teleport($sender, $args);
 				break;
 			case "delete":
 			case "remove":
 				if(!isset($args[0])){
-					$this->error($sender, "Usage: /$commandLabel delete <world> " . TF::GRAY . "(the world name is required to avoid accidents)");
+					$this->send($sender, "delete.need-world", ["label" => $commandLabel]);
 					break;
 				}
-				if(!$this->plugin->getBorderManager()->removeBorder($args[0])){
-					$this->error($sender, "There is no border in " . TF::WHITE . $args[0] . TF::RED . ".");
+				$border = $this->plugin->getBorderManager()->getBorder($args[0]);
+				if($border === null){
+					$this->send($sender, "no-border", ["world" => $args[0]]);
 					break;
 				}
-				$this->saveAndConfirm($sender, "Deleted the border of " . TF::WHITE . $args[0] . TF::GREEN . ".");
+				$this->plugin->getBorderManager()->removeBorder($border->getWorldName());
+				$this->save();
+				$this->send($sender, "delete.done", ["world" => $border->getWorldName()]);
 				break;
 			case "reload":
 				try{
 					$this->plugin->reload();
 				}catch(ConfigLoadException $e){
-					$this->error($sender, "Could not reload: " . TF::WHITE . $e->getMessage());
-					$this->error($sender, "Fix the file and try again. The current settings and borders are still in use.");
+					$this->send($sender, "reload.failed", ["error" => $e->getMessage()]);
+					$this->send($sender, "reload.failed-hint");
 					break;
 				}
-				$this->success($sender, "Reloaded config.yml and borders.yml.");
+				$this->send($sender, "reload.done");
 				break;
 			default:
-				$this->error($sender, "Unknown sub-command \"$subCommand\". Use " . TF::WHITE . "/$commandLabel help" . TF::RED . " to see them all.");
+				$this->send($sender, "command.unknown", ["command" => $subCommand, "label" => $commandLabel]);
 		}
 		return true;
 	}
 
-	private function message(CommandSender $sender, string $message) : void{
-		$sender->sendMessage($this->plugin->getSettings()->prefix . $message);
+	/**
+	 * Sends a message from the language file, with the prefix from config.yml. Empty messages aren't sent.
+	 *
+	 * @param array<string, string|int|float> $params
+	 */
+	private function send(CommandSender $sender, string $key, array $params = []) : void{
+		$message = $this->plugin->getLang()->tr($sender, $key, $params);
+		if($message !== ""){
+			$sender->sendMessage($this->plugin->getSettings()->prefix . $message);
+		}
 	}
 
-	private function success(CommandSender $sender, string $message) : void{
-		$this->message($sender, TF::GREEN . $message);
+	private function usage(CommandSender $sender, string $label, string $subCommand) : void{
+		$this->send($sender, "usage", ["label" => $label, "usage" => $subCommand . " " . (self::HELP[$subCommand][0] ?? "")]);
 	}
 
-	private function error(CommandSender $sender, string $message) : void{
-		$this->message($sender, TF::RED . $message);
-	}
-
-	private function saveAndConfirm(CommandSender $sender, string $message) : void{
+	private function save() : void{
 		$this->plugin->getBorderManager()->save();
-		$this->success($sender, $message);
 	}
 
 	private function sendHelp(CommandSender $sender, string $label) : void{
+		$lang = $this->plugin->getLang();
 		$admin = $sender->hasPermission(Main::PERMISSION_ADMIN);
-		$sender->sendMessage(TF::GOLD . "--- " . TF::DARK_RED . TF::BOLD . "World " . TF::WHITE . "Border" . TF::RESET . TF::GOLD . " help ---");
-		foreach(self::HELP as $name => [$usage, $description, $adminOnly]){
-			if($adminOnly && !$admin){
+		$sender->sendMessage($lang->tr($sender, "help.header"));
+		foreach(self::HELP as $name => [$usage, $adminOnly]){
+			if(($adminOnly && !$admin) || ($name === "menu" && !$sender instanceof Player)){
 				continue;
 			}
-			if($name === "menu" && !$sender instanceof Player){
-				continue;
-			}
-			$sender->sendMessage(TF::YELLOW . "/$label" . ($name === "menu" ? "" : " $name") . ($usage !== "" ? " " . TF::GRAY . $usage : "") . TF::DARK_GRAY . " - " . TF::WHITE . $description);
+			$sender->sendMessage($lang->tr($sender, "help.line", [
+				"label" => $label,
+				"command" => $name === "menu" ? "" : " " . $name,
+				"usage" => $usage,
+				"description" => $lang->tr($sender, "help." . $name)
+			]));
 		}
 		if(!$sender instanceof Player){
-			$sender->sendMessage(TF::GRAY . "From the console, [world] defaults to the server's default world.");
+			$sender->sendMessage($lang->tr($sender, "help.console"));
+		}
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function info(CommandSender $sender, array $args) : void{
+		$border = $this->findBorder($sender, $args[0] ?? null);
+		if($border === null){
+			return;
+		}
+		if($sender instanceof Player){
+			$this->forms->sendInfo($sender, $border->getWorldName());
+			return;
+		}
+		$lang = $this->plugin->getLang();
+		$sender->sendMessage($lang->tr($sender, "info.header", ["world" => $border->getWorldName()]));
+		foreach(Format::describe($border, $lang, $sender) as $line){
+			$sender->sendMessage($line);
 		}
 	}
 
 	private function sendList(CommandSender $sender) : void{
 		$borders = $this->plugin->getBorderManager()->getBorders();
 		if(count($borders) === 0){
-			$this->message($sender, TF::GRAY . "No world has a border yet.");
+			$this->send($sender, "list.empty");
 			return;
 		}
-		$sender->sendMessage(TF::GOLD . "--- " . TF::WHITE . count($borders) . " border" . (count($borders) === 1 ? "" : "s") . TF::GOLD . " ---");
+		$lang = $this->plugin->getLang();
+		$sender->sendMessage($lang->tr($sender, "list.header", ["count" => count($borders)]));
 		foreach($borders as $border){
-			$sender->sendMessage(
-				($border->isEnabled() ? TF::GREEN . "● " : TF::RED . "○ ") . TF::WHITE . $border->getWorldName() . TF::GRAY . ": " .
-				Format::size($border) . " at X " . $border->getCenterX() . ", Z " . $border->getCenterZ() .
-				($border->isResizing() ? TF::YELLOW . " (resizing to " . Format::targetSize($border) . ")" : "") .
-				($border->getWorld() === null ? TF::DARK_GRAY . " (not loaded)" : "")
-			);
+			$params = Format::placeholders($border, $lang, $sender);
+			$notes = "";
+			if($border->isResizing()){
+				$notes .= $lang->tr($sender, "list.resizing", $params);
+			}
+			if($border->isScheduleRunning()){
+				$notes .= $lang->tr($sender, "list.schedule", $params);
+			}
+			if($border->getWorld() === null){
+				$notes .= $lang->tr($sender, "list.not-loaded", $params);
+			}
+			$sender->sendMessage($lang->tr($sender, "list.entry", [
+				"status" => $lang->tr($sender, $border->isEnabled() ? "list.enabled" : "list.disabled"),
+				"x" => $border->getCenterX(),
+				"z" => $border->getCenterZ(),
+				"notes" => $notes
+			] + $params));
 		}
 	}
 
@@ -276,7 +307,7 @@ final class BorderCommand extends Command implements PluginOwned{
 		$worldName = $this->worldName($sender, $worldName);
 		$border = $this->plugin->getBorderManager()->getBorder($worldName);
 		if($border === null){
-			$this->error($sender, "There is no border in " . TF::WHITE . $worldName . TF::RED . ". Create one with " . TF::WHITE . "/border create $worldName" . TF::RED . ".");
+			$this->send($sender, "no-border", ["world" => $worldName]);
 		}
 		return $border;
 	}
@@ -284,30 +315,49 @@ final class BorderCommand extends Command implements PluginOwned{
 	private function parseRadius(CommandSender $sender, string $value) : ?int{
 		$radius = Parse::int($value);
 		if($radius === null || $radius < Border::MIN_RADIUS || $radius > Border::MAX_RADIUS){
-			$this->error($sender, "The radius must be a whole number from " . Border::MIN_RADIUS . " to " . Format::number(Border::MAX_RADIUS, 0) . ".");
+			$this->send($sender, "radius-invalid", ["min" => Border::MIN_RADIUS, "max" => Format::number(Border::MAX_RADIUS, 0)]);
 			return null;
 		}
 		return $radius;
 	}
 
 	/**
+	 * Parses a time like "90s" or "5m" into seconds, up to 24 hours.
+	 */
+	private function parseTime(CommandSender $sender, string $value) : ?int{
+		$seconds = Parse::duration($value);
+		if($seconds === null || $seconds > self::MAX_SECONDS){
+			$this->send($sender, "time-invalid");
+			return null;
+		}
+		return $seconds;
+	}
+
+	/**
 	 * @param string[] $args
 	 */
 	private function create(CommandSender $sender, array $args) : void{
-		//"/border create 100" creates a border of radius 100 in the sender's world
+		//the shape can be given last, and "/border create 100" creates a border of radius 100 in the sender's world
+		$shape = null;
+		if(count($args) > 0){
+			$shape = BorderShape::fromName($args[count($args) - 1]);
+			if($shape !== null){
+				unset($args[count($args) - 1]);
+			}
+		}
 		if(count($args) === 1 && Parse::int($args[0]) !== null){
-			$args = [null, $args[0]];
+			$args = [1 => $args[0]];
 		}
 		$worldName = $this->worldName($sender, $args[0] ?? null);
 		$manager = $this->plugin->getBorderManager();
 		if($manager->hasBorder($worldName)){
-			$this->error($sender, TF::WHITE . $worldName . TF::RED . " already has a border. Use " . TF::WHITE . "/border edit" . TF::RED . " or " . TF::WHITE . "/border radius" . TF::RED . " to change it.");
+			$this->send($sender, "create.exists", ["world" => $worldName]);
 			return;
 		}
 		$worldManager = $this->plugin->getServer()->getWorldManager();
 		if($worldManager->getWorldByName($worldName) === null){
 			if(!$worldManager->isWorldGenerated($worldName)){
-				$this->error($sender, "There is no world called " . TF::WHITE . $worldName . TF::RED . ". Use the world's folder name.");
+				$this->send($sender, "create.no-world", ["world" => $worldName]);
 				return;
 			}
 			$worldManager->loadWorld($worldName); //to use its spawn point as the centre
@@ -319,8 +369,14 @@ final class BorderCommand extends Command implements PluginOwned{
 				return;
 			}
 		}
-		$border = $manager->createBorder($worldName, $radius);
-		$this->saveAndConfirm($sender, "Created a " . TF::WHITE . Format::size($border) . TF::GREEN . " border in " . TF::WHITE . $worldName . TF::GREEN . " centred on X " . $border->getCenterX() . ", Z " . $border->getCenterZ() . ".");
+		$border = $manager->createBorder($worldName, $radius, shape: $shape);
+		$this->save();
+		$this->send($sender, "create.done", [
+			"size" => Format::size($border, $this->plugin->getLang(), $sender),
+			"world" => $worldName,
+			"x" => $border->getCenterX(),
+			"z" => $border->getCenterZ()
+		]);
 	}
 
 	/**
@@ -328,7 +384,7 @@ final class BorderCommand extends Command implements PluginOwned{
 	 */
 	private function setRadius(CommandSender $sender, string $label, array $args) : void{
 		if(!isset($args[0])){
-			$this->error($sender, "Usage: /$label radius <radius> [world]");
+			$this->usage($sender, $label, "radius");
 			return;
 		}
 		$radius = $this->parseRadius($sender, $args[0]);
@@ -337,7 +393,8 @@ final class BorderCommand extends Command implements PluginOwned{
 			return;
 		}
 		$border->setRadius($radius);
-		$this->saveAndConfirm($sender, "The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is now " . TF::WHITE . Format::size($border) . TF::GREEN . ".");
+		$this->save();
+		$this->send($sender, "radius.done", Format::placeholders($border, $this->plugin->getLang(), $sender));
 	}
 
 	/**
@@ -345,27 +402,40 @@ final class BorderCommand extends Command implements PluginOwned{
 	 */
 	private function resize(CommandSender $sender, string $label, array $args) : void{
 		if(count($args) < 2){
-			$this->error($sender, "Usage: /$label resize <radius> <time> [world] " . TF::GRAY . "(time like 90s, 5m or 1h30m)");
+			$this->usage($sender, $label, "resize");
 			return;
 		}
 		$radius = $this->parseRadius($sender, $args[0]);
-		if($radius === null){
-			return;
-		}
-		$seconds = Parse::duration($args[1]);
-		if($seconds === null || $seconds > 86400){
-			$this->error($sender, "The time must be up to 24 hours, like 90s, 5m or 1h30m.");
-			return;
-		}
-		$border = $this->findBorder($sender, $args[2] ?? null);
-		if($border === null){
+		$seconds = $radius !== null ? $this->parseTime($sender, $args[1]) : null;
+		$border = $seconds !== null ? $this->findBorder($sender, $args[2] ?? null) : null;
+		if($radius === null || $seconds === null || $border === null){
 			return;
 		}
 		$border->resizeTo($radius, $seconds * 20);
-		$this->saveAndConfirm($sender, $seconds > 0 ?
-			"The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is resizing to " . TF::WHITE . Format::targetSize($border) . TF::GREEN . " over " . Format::duration($seconds) . "." :
-			"The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is now " . TF::WHITE . Format::size($border) . TF::GREEN . "."
-		);
+		$this->save();
+		$params = Format::placeholders($border, $this->plugin->getLang(), $sender);
+		$params["time"] = Format::duration($seconds);
+		$this->send($sender, $seconds > 0 ? "resize-command.done" : "radius.done", $params);
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function stop(CommandSender $sender, array $args) : void{
+		$border = $this->findBorder($sender, $args[0] ?? null);
+		if($border === null){
+			return;
+		}
+		if(!$border->isResizing() && !$border->isScheduleRunning()){
+			$this->send($sender, "stop.nothing", ["world" => $border->getWorldName()]);
+			return;
+		}
+		$border->update(function(Border $border) : void{
+			$border->stopSchedule();
+			$border->cancelResize();
+		});
+		$this->save();
+		$this->send($sender, "stop.done", Format::placeholders($border, $this->plugin->getLang(), $sender));
 	}
 
 	/**
@@ -379,13 +449,13 @@ final class BorderCommand extends Command implements PluginOwned{
 		}elseif(count($args) <= 1 && $sender instanceof Player){
 			$worldName = $args[0] ?? null;
 			if($worldName !== null && $worldName !== $sender->getWorld()->getFolderName()){
-				$this->error($sender, "To use your position, you must be in " . TF::WHITE . $worldName . TF::RED . ". Or use /$label center <x> <z> $worldName");
+				$this->send($sender, "center.need-world", ["world" => $worldName, "label" => $label]);
 				return;
 			}
 			$x = $sender->getPosition()->getFloorX();
 			$z = $sender->getPosition()->getFloorZ();
 		}else{
-			$this->error($sender, "Usage: /$label center <x> <z> [world]" . ($sender instanceof Player ? TF::GRAY . " (or no coordinates to use your position)" : ""));
+			$this->usage($sender, $label, "center");
 			return;
 		}
 		$border = $this->findBorder($sender, $worldName);
@@ -394,11 +464,37 @@ final class BorderCommand extends Command implements PluginOwned{
 		}
 		try{
 			$border->setCenter($x, $z);
-		}catch(\InvalidArgumentException $e){
-			$this->error($sender, $e->getMessage());
+		}catch(\InvalidArgumentException){
+			$this->send($sender, "center-invalid");
 			return;
 		}
-		$this->saveAndConfirm($sender, "The border of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is now centred on X $x, Z $z.");
+		$this->save();
+		$this->send($sender, "center.done", ["world" => $border->getWorldName(), "x" => $x, "z" => $z]);
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function setShape(CommandSender $sender, string $label, array $args) : void{
+		if(!isset($args[0])){
+			$this->usage($sender, $label, "shape");
+			return;
+		}
+		$shape = BorderShape::fromName($args[0]);
+		if($shape === null){
+			$this->send($sender, "shape-invalid");
+			return;
+		}
+		$border = $this->findBorder($sender, $args[1] ?? null);
+		if($border === null){
+			return;
+		}
+		$border->setShape($shape);
+		$this->save();
+		$this->send($sender, "shape-command.done", [
+			"world" => $border->getWorldName(),
+			"shape" => Format::shape($shape, $this->plugin->getLang(), $sender)
+		]);
 	}
 
 	/**
@@ -406,8 +502,8 @@ final class BorderCommand extends Command implements PluginOwned{
 	 */
 	private function setWall(CommandSender $sender, string $label, array $args) : void{
 		if(!isset($args[0])){
-			$this->error($sender, "Usage: /$label wall <block> [colour] [world] " . TF::GRAY . "(e.g. /$label wall stained_glass blue)");
-			$this->message($sender, TF::GRAY . "Colours: " . implode(", ", WallBlockParser::getColorNames()));
+			$this->usage($sender, $label, "wall");
+			$this->send($sender, "wall.colours", ["colours" => implode(", ", WallBlockParser::getColorNames())]);
 			return;
 		}
 		$block = $args[0];
@@ -428,9 +524,191 @@ final class BorderCommand extends Command implements PluginOwned{
 		try{
 			$border->setWallBlock($block, $color);
 		}catch(\InvalidArgumentException $e){
-			$this->error($sender, $e->getMessage() . ". Try stained_glass, glass or barrier.");
+			$this->send($sender, "block-invalid", ["error" => $e->getMessage()]);
 			return;
 		}
-		$this->saveAndConfirm($sender, "The wall of " . TF::WHITE . $border->getWorldName() . TF::GREEN . " is now " . TF::WHITE . Format::wallBlock($border) . TF::GREEN . ".");
+		$this->save();
+		$this->send($sender, "wall.done", ["world" => $border->getWorldName(), "block" => Format::wallBlock($border)]);
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function schedule(CommandSender $sender, string $label, array $args) : void{
+		$action = strtolower($args[0] ?? "");
+		switch($action){
+			case "add":
+				if(count($args) < 4){
+					$this->usage($sender, $label, "schedule");
+					$this->send($sender, "schedule-command.help", ["label" => $label]);
+					return;
+				}
+				$wait = $this->parseTime($sender, $args[1]);
+				$radius = $wait !== null ? $this->parseRadius($sender, $args[2]) : null;
+				$time = $radius !== null ? $this->parseTime($sender, $args[3]) : null;
+				$border = $time !== null ? $this->findBorder($sender, $args[4] ?? null) : null;
+				if($wait === null || $radius === null || $time === null || $border === null){
+					return;
+				}
+				$border->addScheduleStep(new ScheduleStep($wait * 20, $radius, $time * 20));
+				$this->save();
+				$this->send($sender, "schedule-command.added", [
+					"number" => count($border->getSchedule()),
+					"world" => $border->getWorldName(),
+					"wait" => Format::duration($wait),
+					"size" => Format::sizeOf($border->getShape(), $radius, $this->plugin->getLang(), $sender),
+					"time" => Format::duration($time)
+				]);
+				return;
+			case "remove":
+			case "delete":
+				if(!isset($args[1])){
+					$this->usage($sender, $label, "schedule");
+					return;
+				}
+				$number = Parse::int($args[1]);
+				if($number === null){
+					$this->send($sender, "number-invalid", ["value" => $args[1]]);
+					return;
+				}
+				$border = $this->findBorder($sender, $args[2] ?? null);
+				if($border === null){
+					return;
+				}
+				if(!$border->removeScheduleStep($number - 1)){
+					$this->send($sender, "schedule-command.no-step", ["number" => $number]);
+					return;
+				}
+				$this->save();
+				$this->send($sender, "schedule-command.removed", ["number" => $number, "world" => $border->getWorldName()]);
+				return;
+			case "clear":
+				$border = $this->findBorder($sender, $args[1] ?? null);
+				if($border === null){
+					return;
+				}
+				$border->update(function(Border $border) : void{
+					$border->stopSchedule();
+					$border->setSchedule([]);
+				});
+				$this->save();
+				$this->send($sender, "schedule-command.cleared", ["world" => $border->getWorldName()]);
+				return;
+			case "list":
+				$this->sendSchedule($sender, $label, $args[1] ?? null);
+				return;
+			default:
+				$this->sendSchedule($sender, $label, $args[0] ?? null);
+		}
+	}
+
+	private function sendSchedule(CommandSender $sender, string $label, ?string $worldName) : void{
+		$border = $this->findBorder($sender, $worldName);
+		if($border === null){
+			return;
+		}
+		$lang = $this->plugin->getLang();
+		$steps = $border->getSchedule();
+		if(count($steps) === 0){
+			$this->send($sender, "schedule-command.empty", ["world" => $border->getWorldName(), "label" => $label]);
+			return;
+		}
+		$sender->sendMessage($lang->tr($sender, "schedule-command.header", ["world" => $border->getWorldName()]));
+		$started = $border->getScheduleStepsStarted();
+		foreach($steps as $index => $step){
+			$sender->sendMessage($lang->tr($sender, $index < $started ? "schedule-command.step-done" : "schedule-command.step", [
+				"number" => $index + 1,
+				"wait" => Format::duration(intdiv($step->waitTicks, 20)),
+				"size" => Format::sizeOf($border->getShape(), $step->radius, $lang, $sender),
+				"time" => Format::duration(intdiv($step->durationTicks, 20))
+			]));
+		}
+		$wait = $border->getTicksUntilNextStep();
+		if(!$border->isScheduleRunning()){
+			$sender->sendMessage($lang->tr($sender, "schedule-command.stopped", ["label" => $label, "world" => $border->getWorldName()]));
+		}elseif($wait !== null){
+			$sender->sendMessage($lang->tr($sender, "schedule-command.waiting", ["number" => $started + 1, "time" => Format::ticks($wait)]));
+		}else{
+			$sender->sendMessage($lang->tr($sender, "schedule-command.resizing"));
+		}
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function start(CommandSender $sender, string $label, array $args) : void{
+		$border = $this->findBorder($sender, $args[0] ?? null);
+		if($border === null){
+			return;
+		}
+		$steps = count($border->getSchedule());
+		if($steps === 0){
+			$this->send($sender, "start.no-steps", ["world" => $border->getWorldName(), "label" => $label]);
+			return;
+		}
+		$border->startSchedule();
+		$this->save();
+		$this->send($sender, "start.done", ["world" => $border->getWorldName(), "count" => $steps]);
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function pregen(CommandSender $sender, string $label, array $args) : void{
+		$pregenerator = $this->plugin->getPregenerator();
+		if(strtolower($args[0] ?? "") === "stop"){
+			$worldName = $this->worldName($sender, $args[1] ?? null);
+			$job = $pregenerator->stop($worldName);
+			if($job === null){
+				$this->send($sender, "pregen.not-running", ["world" => $worldName]);
+				return;
+			}
+			$this->send($sender, "pregen.stopped", ["world" => $worldName, "percent" => Pregenerator::getPercent($job)]);
+			return;
+		}
+
+		$border = $this->findBorder($sender, $args[0] ?? null);
+		if($border === null){
+			return;
+		}
+		$world = $border->getWorld();
+		if($world === null){
+			$this->send($sender, "world-not-loaded", ["world" => $border->getWorldName()]);
+			return;
+		}
+		$job = $pregenerator->getJob($world->getFolderName());
+		if($job !== null){
+			$this->send($sender, "pregen.running", ["world" => $world->getFolderName(), "percent" => Pregenerator::getPercent($job), "label" => $label]);
+			return;
+		}
+		$total = $pregenerator->countChunks($border);
+		if($total > Pregenerator::MAX_CHUNKS){
+			$this->send($sender, "pregen.too-big", ["total" => Format::number($total, 0), "max" => Format::number(Pregenerator::MAX_CHUNKS, 0)]);
+			return;
+		}
+		$pregenerator->start($border, $world, $sender);
+		$this->send($sender, "pregen.started", ["world" => $world->getFolderName(), "total" => Format::number($total, 0)]);
+	}
+
+	/**
+	 * @param string[] $args
+	 */
+	private function teleport(CommandSender $sender, array $args) : void{
+		if(!$sender instanceof Player){
+			$this->send($sender, "players-only");
+			return;
+		}
+		$border = $this->findBorder($sender, $args[0] ?? null);
+		if($border === null){
+			return;
+		}
+		$world = $border->getWorld();
+		if($world === null){
+			$this->send($sender, "world-not-loaded", ["world" => $border->getWorldName()]);
+			return;
+		}
+		if($sender->teleport($this->plugin->getBorderGuard()->getCenterLocation($border, $world))){
+			$this->send($sender, "tp.done", ["world" => $border->getWorldName()]);
+		}
 	}
 }

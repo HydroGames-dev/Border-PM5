@@ -31,4 +31,6 @@ final class PlayerSession{
 	public array $repairPositions = [];
 	/** Server tick of the last push-back notification. */
 	public int $lastNotificationTick = -1_000_000;
+	/** Server tick of the last "you can't build/teleport there" message. */
+	public int $lastProtectionMessageTick = -1_000_000;
 }

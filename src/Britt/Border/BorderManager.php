@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Britt\Border;
 
-use Britt\Config\Settings;
 use Britt\Event\BorderChangeEvent;
 use Britt\Event\BorderChangeType;
 use Britt\Main;
 use Britt\Util\Format;
+use pocketmine\player\Player;
 use pocketmine\utils\Config;
 use pocketmine\utils\ConfigLoadException;
 use pocketmine\utils\Filesystem;
@@ -16,6 +16,7 @@ use pocketmine\world\Position;
 use pocketmine\world\World;
 use function count;
 use function file_exists;
+use function in_array;
 use function hash_file;
 use function is_array;
 use function ksort;
@@ -35,11 +36,16 @@ final class BorderManager{
 	 */
 	private array $borders = [];
 	/**
-	 * Worlds whose border was resizing at the last change, used to announce resizes.
+	 * State of each border at its last change, used to announce resizes and schedule steps.
+	 * @phpstan-var array<int|string, array{resizing: bool, schedule: bool, radius: int}>
+	 */
+	private array $states = [];
+	/**
+	 * Worlds whose border is resizing or running a schedule, and so must be ticked.
 	 * @var true[]
 	 * @phpstan-var array<int|string, true>
 	 */
-	private array $resizing = [];
+	private array $active = [];
 	private bool $dirty = false;
 	/** Hash of borders.yml when it was last loaded or saved, to notice when it is edited by hand. */
 	private ?string $fileHash = null;
@@ -63,7 +69,8 @@ final class BorderManager{
 			$border->setChangeListener(null);
 		}
 		$this->borders = [];
-		$this->resizing = [];
+		$this->states = [];
+		$this->active = [];
 		$this->dirty = false;
 		$this->fileHash = $this->hashFile();
 
@@ -173,7 +180,7 @@ final class BorderManager{
 	 *
 	 * @throws \InvalidArgumentException if the world already has a border, or a value is out of range
 	 */
-	public function createBorder(World|string $world, ?int $radius = null, ?int $centerX = null, ?int $centerZ = null) : Border{
+	public function createBorder(World|string $world, ?int $radius = null, ?int $centerX = null, ?int $centerZ = null, ?BorderShape $shape = null) : Border{
 		$worldName = $world instanceof World ? $world->getFolderName() : $world;
 		if($centerX === null || $centerZ === null){
 			$spawn = ($world instanceof World ? $world : $this->plugin->getServer()->getWorldManager()->getWorldByName($worldName))?->getSpawnLocation();
@@ -190,6 +197,7 @@ final class BorderManager{
 			$settings->defaultWallBlock,
 			$settings->defaultWallColor
 		);
+		$border->setShape($shape ?? $settings->defaultShape);
 		$this->addBorder($border);
 		return $border;
 	}
@@ -212,63 +220,138 @@ final class BorderManager{
 			return false;
 		}
 		$border->setChangeListener(null);
-		unset($this->borders[$border->getWorldName()], $this->resizing[$border->getWorldName()]);
+		unset($this->borders[$border->getWorldName()], $this->states[$border->getWorldName()], $this->active[$border->getWorldName()]);
 		$this->dirty = true;
 		(new BorderChangeEvent($border, BorderChangeType::REMOVED))->call();
 		return true;
 	}
 
 	/**
-	 * @internal Advances timed resizes. Called every server tick.
+	 * @internal Advances timed resizes and shrink schedules. Called every server tick.
 	 */
 	public function tick() : void{
-		if(count($this->resizing) === 0){
+		if(count($this->active) === 0){
 			return;
 		}
-		foreach($this->resizing as $worldName => $_){
+		$warnings = $this->plugin->getSettings()->scheduleWarnings;
+		foreach($this->active as $worldName => $_){
 			//a BorderChangeEvent listener may have removed the border during this loop
-			($this->borders[$worldName] ?? null)?->tick();
+			$border = $this->borders[$worldName] ?? null;
+			if($border === null){
+				continue;
+			}
+			$border->tick();
+			//the countdown of a schedule changes every tick without a BorderChangeEvent: save it with the autosave
+			$this->dirty = true;
+
+			$ticks = $border->getTicksUntilNextStep();
+			if($ticks !== null && $ticks > 0 && $ticks % 20 === 0 && in_array($ticks / 20, $warnings, true)){
+				$step = $border->getNextScheduleStep();
+				if($step !== null){
+					$this->announce($border, "schedule.warning", function(?Player $player) use ($border, $step, $ticks) : array{
+						return $this->getStepPlaceholders($border, $step, $ticks, $player);
+					});
+				}
+			}
 		}
 	}
 
 	private function track(Border $border) : void{
-		$this->borders[$border->getWorldName()] = $border;
-		if($border->isResizing()){
-			$this->resizing[$border->getWorldName()] = true;
+		$worldName = $border->getWorldName();
+		$this->borders[$worldName] = $border;
+		$this->states[$worldName] = self::getState($border);
+		if($border->isActive()){
+			$this->active[$worldName] = true;
 		}
 		$border->setChangeListener(fn(Border $border) => $this->onBorderChange($border));
+	}
+
+	/**
+	 * @phpstan-return array{resizing: bool, schedule: bool, radius: int}
+	 */
+	private static function getState(Border $border) : array{
+		return [
+			"resizing" => $border->isResizing(),
+			"schedule" => $border->isScheduleRunning(),
+			"radius" => $border->getRadius()
+		];
 	}
 
 	private function onBorderChange(Border $border) : void{
 		$this->dirty = true;
 		$worldName = $border->getWorldName();
-		$wasResizing = isset($this->resizing[$worldName]);
-		if($border->isResizing()){
-			$this->resizing[$worldName] = true;
+		$old = $this->states[$worldName] ?? self::getState($border);
+		$new = self::getState($border);
+		$this->states[$worldName] = $new;
+		if($border->isActive()){
+			$this->active[$worldName] = true;
 		}else{
-			unset($this->resizing[$worldName]);
+			unset($this->active[$worldName]);
 		}
 
 		(new BorderChangeEvent($border, BorderChangeType::UPDATED))->call();
 
-		if(!$wasResizing && $border->isResizing()){
-			$this->announce($border, $this->plugin->getSettings()->getMessage(Settings::MESSAGE_RESIZE_STARTED, Format::placeholders($border)));
-		}elseif($wasResizing && !$border->isResizing()){
-			$this->announce($border, $this->plugin->getSettings()->getMessage(Settings::MESSAGE_RESIZE_FINISHED, Format::placeholders($border)));
+		$placeholders = fn(?Player $player) : array => Format::placeholders($border, $this->plugin->getLang(), $player);
+		if(!$old["schedule"] && $new["schedule"]){
+			$step = $border->getNextScheduleStep();
+			$ticks = $border->getTicksUntilNextStep();
+			if($step !== null && $ticks !== null){
+				$this->announce($border, "schedule.started", fn(?Player $player) : array => $this->getStepPlaceholders($border, $step, $ticks, $player));
+			}
+		}
+
+		if(!$old["resizing"] && $new["resizing"]){
+			$this->announce($border, "resize.started", $placeholders);
+		}elseif(
+			!$new["resizing"] &&
+			//a timed resize ended, or a schedule step changed the size at once
+			($old["resizing"] || ($old["schedule"] && $old["radius"] !== $new["radius"])) &&
+			//the schedule messages below say it instead
+			$old["schedule"] === $new["schedule"] &&
+			!($new["schedule"] && $border->getNextScheduleStep() === null)
+		){
+			$this->announce($border, "resize.finished", $placeholders);
+		}
+
+		if($old["schedule"] && !$new["schedule"]){
+			$this->announce($border, $border->isScheduleFinished() ? "schedule.finished" : "schedule.stopped", $placeholders);
 		}
 	}
 
-	private function announce(Border $border, string $message) : void{
-		if($message === ""){
+	/**
+	 * @return string[]
+	 * @phpstan-return array<string, string>
+	 */
+	private function getStepPlaceholders(Border $border, ScheduleStep $step, int $ticks, ?Player $player) : array{
+		$lang = $this->plugin->getLang();
+		$params = Format::placeholders($border, $lang, $player);
+		$params["target"] = Format::number($step->radius, 0);
+		$params["target_size"] = Format::sizeOf($border->getShape(), $step->radius, $lang, $player);
+		$params["target_width"] = Format::number($step->radius * 2 + 1, 0);
+		$params["time"] = Format::ticks($ticks);
+		return $params;
+	}
+
+	/**
+	 * Sends a message to every player in the border's world, in their language.
+	 *
+	 * @phpstan-param \Closure(?Player) : array<string, string> $placeholders
+	 */
+	private function announce(Border $border, string $key, \Closure $placeholders) : void{
+		$lang = $this->plugin->getLang();
+		if($lang->isOff($key)){
 			return;
 		}
 		$world = $border->getWorld();
 		if($world === null){
 			return;
 		}
-		$message = $this->plugin->getSettings()->prefix . $message;
+		$prefix = $this->plugin->getSettings()->prefix;
 		foreach($world->getPlayers() as $player){
-			$player->sendMessage($message);
+			$message = $lang->tr($player, $key, $placeholders($player));
+			if($message !== ""){
+				$player->sendMessage($prefix . $message);
+			}
 		}
 	}
 }

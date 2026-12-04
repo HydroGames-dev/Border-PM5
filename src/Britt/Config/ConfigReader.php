@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Britt\Config;
 
 use function explode;
+use function implode;
 use function is_array;
 use function is_bool;
 use function is_float;
@@ -88,6 +89,34 @@ final class ConfigReader{
 			return $clamped;
 		}
 		return $value;
+	}
+
+	/**
+	 * @param int[] $default
+	 * @phpstan-param list<int> $default
+	 *
+	 * @return int[]
+	 * @phpstan-return list<int>
+	 */
+	public function getIntList(string $path, array $default, int $min, int $max) : array{
+		$value = $this->find($path);
+		if($value === null){
+			return $default;
+		}
+		$defaultText = "[" . implode(", ", $default) . "]";
+		if(!is_array($value)){
+			$this->warn($path, "a list of whole numbers", $defaultText);
+			return $default;
+		}
+		$list = [];
+		foreach($value as $item){
+			if(!is_int($item) || $item < $min || $item > $max){
+				$this->warn($path, "a list of whole numbers between $min and $max", $defaultText);
+				return $default;
+			}
+			$list[] = $item;
+		}
+		return $list;
 	}
 
 	public function getString(string $path, string $default) : string{

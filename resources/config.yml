@@ -1,8 +1,9 @@
 # ╔══════════════════════════════════════════════════════════════╗
 # ║                     Border-PM5 settings                      ║
 # ╚══════════════════════════════════════════════════════════════╝
-# The borders themselves (world, centre, radius and wall block) are stored in
-# borders.yml. The easiest way to manage them is in-game with /border (or /bd).
+# The borders themselves (world, shape, centre, radius, wall block and shrink schedule) are
+# stored in borders.yml. The easiest way to manage them is in-game with /border (or /bd).
+# Messages and menu texts are in the lang folder.
 # Colour codes: use & (for example &c for red). Run /border reload after editing.
 
 # Do not change this. It is used to upgrade this file automatically.
@@ -11,43 +12,80 @@ config-version: 2
 # Prefix put in front of plugin chat messages.
 prefix: "&l&6[&cBor&fder&6]&r &7»&r "
 
+# Language of messages and menus: the name of a file in the lang folder (en = lang/en.yml).
+# To translate the plugin, copy lang/en.yml to for example lang/de.yml and translate it.
+language: en
+# true: players whose game language has a file in the lang folder see that language.
+player-language: true
+
 # Values used for new borders (/border create, or the "Create Border" button).
 defaults:
   # Blocks from the centre to each edge. 50 makes a 101 x 101 block play area.
   radius: 50
+  # square or circle
+  shape: square
   # Any block name, for example: stained_glass, glass, barrier, red_wool, water.
   wall-block: "stained_glass"
-  # Colour for colourable blocks (glass, wool, concrete...), or "none".
+  # Colour for colourable blocks (glass, wool, concrete...) and for the glowing particles, or "none".
   # none, white, orange, magenta, light_blue, yellow, lime, pink, gray,
   # light_gray, cyan, purple, blue, brown, green, red, black
   wall-color: "red"
 
-# The client-side wall players see when they get close to a border.
-# It is only sent to nearby players, so it never changes the real world.
+# The wall players see when they get close to a border. It is only sent to nearby players,
+# so it never changes the real world.
 wall:
-  enabled: true
+  # blocks:    a wall of blocks, which also stops players.
+  # particles: glowing particles along the edge, in the wall's colour.
+  # both:      blocks and particles.
+  # none:      no wall.
+  style: both
   # Show the wall when a player is this many blocks (or fewer) from an edge. (1 - 32)
   view-distance: 5
   # Blocks drawn to the left and right of the player along the wall. (0 - 16)
   width: 4
   # Blocks drawn above and below the player's feet. (0 - 16)
   height: 3
-  # true: draw the wall only in air and replaceable blocks (tall grass, flowers, water...).
-  # false: also draw it through solid terrain.
+  # true: draw the wall blocks only in air and replaceable blocks (tall grass, flowers, water...).
+  # false: also draw them through solid terrain.
   only-replace-air: true
+  particles:
+    # auto: the glowing border particles from the bundled resource pack (see resource-pack below).
+    # Or the name of any particle effect, for example minecraft:villager_happy.
+    effect: auto
+    # How often the particles are refreshed, in ticks (20 ticks = 1 second). (5 - 40)
+    interval: 10
 
 # What happens when a player tries to leave a border.
 push-back:
   # knockback: stop the player and bounce them back inside (smooth, recommended).
-  # teleport:  teleport the player back inside.
+  # teleport:  stop the player and teleport them further inside.
   mode: knockback
   # How hard players are bounced back in knockback mode. (0.1 - 0.8)
   knockback-strength: 0.6
-  # How far inside the edge players are put when they are teleported back,
-  # for example when a border shrinks past them. (0.5 - 16)
+  # How far inside the edge players are put when they are teleported back. (0.5 - 16)
   teleport-distance: 2.0
 
-# Message shown when a player is pushed back.
+# Players who end up outside a border, for example when it shrinks past them.
+outside:
+  # teleport: move them back inside.
+  # damage:   hurt them until they walk back inside, like vanilla Minecraft (good for UHC).
+  #           They can walk around outside, but the border still stops them from leaving.
+  mode: teleport
+  # Damage mode: blocks a player can be outside before they get hurt. (0 - 100)
+  damage-buffer: 5.0
+  # Damage mode: damage every half second for each block beyond the buffer
+  # (1 damage = half a heart). (0 - 20)
+  damage-per-block: 0.2
+  # Damage mode: the smallest damage per hit. (0 - 20)
+  min-damage: 1.0
+
+protection:
+  # Stop players from placing, breaking or using blocks outside the border.
+  block-building: true
+  # Stop ender pearls, chorus fruit and teleport commands from taking players outside the border.
+  block-teleports: true
+
+# Message shown when a player is pushed back (the text is in the lang file, under push-back).
 notification:
   # title, actionbar, popup, tip, chat, toast or none
   type: title
@@ -56,32 +94,51 @@ notification:
 
 sound:
   enabled: true
-  # "random.border" is the custom sound from the bundled BorderSound resource pack.
+  # "random.border" is the custom sound from the bundled resource pack.
   # Vanilla sounds work without the pack, for example: note.bass, mob.shulker.close, random.anvil_land
   name: "random.border"
   volume: 1.0
   pitch: 1.0
 
+# A boss bar with the border's size, and a countdown while it shrinks.
+boss-bar:
+  enabled: true
+  # always: whenever a player is in a world with a border.
+  # active: only while a border is resizing or its shrink schedule is running.
+  show: active
+  # pink, blue, red, green, yellow, purple or white
+  color: red
+
+# Tells players how far away the border is when they get close.
+distance-warning:
+  enabled: true
+  # Show the distance when a player is this many blocks (or fewer) from the border. (1 - 100)
+  distance: 10
+  # actionbar, tip or popup
+  type: actionbar
+
+# Shrink schedules: plan shrinks for a game with /border schedule, then start them with /border start.
+schedule:
+  # Seconds before each scheduled shrink when players in the world are warned.
+  warnings: [300, 60, 30, 10, 5, 4, 3, 2, 1]
+
+# Pre-generating the land inside a border (/border pregen).
+pregen:
+  # Chunks generated at the same time. Higher is faster but uses more CPU and memory. (1 - 64)
+  chunks-at-once: 8
+  # Also generate this many blocks outside the border, so the land past the wall exists too. (0 - 512)
+  margin: 32
+
 resource-pack:
-  # Add the bundled BorderSound pack (custom border sound) to the server automatically.
-  # Turn this off if you install BorderSound.zip in resource_packs/ yourself.
+  # Add the bundled resource pack (border sound and glowing particles) to the server automatically.
+  # Turn this off if you install BorderPack.zip in resource_packs/ yourself.
+  # Players who decline resource packs don't see the particles or hear the sound.
   auto-register: true
 
 performance:
   # How often, in ticks (20 ticks = 1 second), players who are outside a border
   # (for example after it shrank) are moved back inside. (1 - 200)
   check-interval: 10
-  # How often, in seconds, automatic border changes (timed resizes, other plugins)
+  # How often, in seconds, automatic border changes (timed resizes, schedules, other plugins)
   # are saved to borders.yml. Changes made with /border are saved straight away. (10 - 3600)
   autosave-interval: 60
-
-# Player-facing messages. Leave a message empty ("") to turn it off.
-# Placeholders: {world} {radius} {size} {target} {target_size} {time}
-messages:
-  push-back-title: "&l&6» &4Bor&fder &6«"
-  push-back-subtitle: "&eYou can not leave the &cborder&e!"
-  # Used by the actionbar, popup, tip, chat and toast notification types.
-  push-back-message: "&cYou can not leave the border!"
-  # Sent to players in the world when a timed resize starts and when it finishes.
-  resize-started: "&eThe border is moving to &f{target_size} x {target_size}&e over &f{time}&e!"
-  resize-finished: "&eThe border is now &f{size} x {size}&e."

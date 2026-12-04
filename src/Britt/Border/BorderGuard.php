@@ -5,13 +5,18 @@ declare(strict_types=1);
 namespace Britt\Border;
 
 use Britt\Config\NotificationType;
+use Britt\Config\OutsideMode;
 use Britt\Config\PushBackMode;
 use Britt\Config\Settings;
+use Britt\Event\BorderDamageEvent;
 use Britt\Event\BorderPushBackEvent;
 use Britt\Main;
 use Britt\Util\Format;
 use pocketmine\entity\Location;
+use pocketmine\event\entity\EntityTeleportEvent;
+use pocketmine\event\player\PlayerDeathEvent;
 use pocketmine\event\player\PlayerMoveEvent;
+use pocketmine\event\player\PlayerRespawnEvent;
 use pocketmine\math\Vector3;
 use pocketmine\network\mcpe\protocol\PlaySoundPacket;
 use pocketmine\player\Player;
@@ -25,7 +30,7 @@ use function max;
 use function min;
 
 /**
- * @internal Keeps players inside borders and shows them the border wall.
+ * @internal Keeps players inside borders, protects the land outside them and shows players the border wall.
  */
 final class BorderGuard{
 
@@ -71,6 +76,193 @@ final class BorderGuard{
 	}
 
 	/**
+	 * Returns whether the player can cross the border of the given world (border.bypass or border.bypass.<world>).
+	 */
+	public static function canBypass(Player $player, string $worldName) : bool{
+		return $player->hasPermission(Main::PERMISSION_BYPASS) || $player->hasPermission(Main::PERMISSION_BYPASS . "." . $worldName);
+	}
+
+	/**
+	 * Returns the border the player has to stay inside in the given world, or null if there is none.
+	 */
+	public function getActiveBorder(Player $player, World $world) : ?Border{
+		$border = $this->plugin->getBorderManager()->getBorder($world);
+		if($border === null || !$border->isEnabled() || self::canBypass($player, $world->getFolderName())){
+			return null;
+		}
+		return $border;
+	}
+
+	// --- Movement ------------------------------------------------------------------------------------
+
+	public function handleMove(PlayerMoveEvent $event) : void{
+		$player = $event->getPlayer();
+		$to = $event->getTo();
+		$world = $to->getWorld();
+		$border = $this->getActiveBorder($player, $world);
+		if($border === null){
+			$session = $this->sessions[$player->getId()] ?? null;
+			if($session !== null && count($session->wallBlocks) > 0){
+				WallRenderer::clear($player, $session);
+			}
+			return;
+		}
+
+		$from = $event->getFrom();
+		if(!$border->contains($to)){
+			$fromInside = $from->getWorld() === $world && $border->contains($from);
+			if(!$fromInside && $this->settings()->outsideMode === OutsideMode::DAMAGE){
+				//already outside: in damage mode, players may walk around (and back in) while they get hurt
+				$this->refreshWallIfMoved($player, $border, $world, $from, $to);
+				return;
+			}
+			if(!$this->callPushBackEvent($player, $border, $to)){
+				return;
+			}
+			if($fromInside){
+				//Cancelling puts the player back where they came from. Unlike a teleport, other plugins can't prevent it.
+				//The knockback or teleport is applied on the next tick, after the client has been reset to that position:
+				//sent earlier, the reset would cancel it out.
+				$event->cancel();
+				$playerId = $player->getId();
+				if($this->settings()->pushBackMode === PushBackMode::KNOCKBACK){
+					$this->pendingKnockbacks[$playerId] = [$player, $this->getKnockbackMotion($border, $to)];
+				}else{
+					$this->pendingTeleports[$playerId] = $player;
+				}
+			}else{
+				//already outside (for example the border shrank): PocketMine teleports the player here after the event
+				$event->setTo($this->findSafeLocation($border, $to));
+			}
+			$this->notify($player, $border);
+			return;
+		}
+
+		$this->refreshWallIfMoved($player, $border, $world, $from, $to);
+	}
+
+	private function refreshWallIfMoved(Player $player, Border $border, World $world, Vector3 $from, Vector3 $to) : void{
+		$session = $this->getSession($player);
+		if(
+			!$session->needsRefresh &&
+			(int) floor($from->x) === (int) floor($to->x) &&
+			(int) floor($from->y) === (int) floor($to->y) &&
+			(int) floor($from->z) === (int) floor($to->z)
+		){
+			return; //still in the same block, so the wall doesn't change
+		}
+		$this->updateWall($player, $session, $border, $world, $to);
+	}
+
+	/**
+	 * Stops teleports that would take a player outside a border (ender pearls, chorus fruit, commands...), and puts
+	 * players who arrive from another world outside its border inside instead.
+	 */
+	public function handleTeleportEvent(EntityTeleportEvent $event) : void{
+		$player = $event->getEntity();
+		if(!$player instanceof Player || !$this->settings()->protectTeleports){
+			return;
+		}
+		$from = $event->getFrom();
+		$to = $event->getTo();
+		$border = $this->getActiveBorder($player, $to->getWorld());
+		if($border === null || $border->contains($to)){
+			return;
+		}
+		if($from->getWorld() !== $to->getWorld()){
+			$location = $player->getLocation();
+			$event->setTo($this->findSafeLocation($border, Location::fromObject($to, $to->getWorld(), $location->yaw, $location->pitch)));
+		}elseif($border->contains($from)){
+			$event->cancel();
+			$this->notifyProtection($player, "protection.teleport");
+		}
+	}
+
+	/**
+	 * Called after a player teleported.
+	 */
+	public function handleTeleport(Player $player, Position $from, Position $to) : void{
+		$session = $this->sessions[$player->getId()] ?? null;
+		if($session === null){
+			return;
+		}
+		if($from->getWorld() !== $to->getWorld()){
+			$session->wallBlocks = [];
+			$session->wallWorld = null;
+		}
+		$session->needsRefresh = true;
+	}
+
+	/**
+	 * Makes players respawn inside the border if their spawn point is outside it.
+	 */
+	public function handleRespawn(PlayerRespawnEvent $event) : void{
+		$player = $event->getPlayer();
+		$position = $event->getRespawnPosition();
+		$border = $this->getActiveBorder($player, $position->getWorld());
+		if($border !== null && !$border->containsColumn($position->getFloorX(), $position->getFloorZ())){
+			$safe = $this->findSafeLocation($border, Location::fromObject($position, $position->getWorld()));
+			//PocketMine adds 0.5 to the respawn position to put players in the middle of the block
+			$event->setRespawnPosition(new Position(floor($safe->x), $safe->y, floor($safe->z), $safe->getWorld()));
+		}
+	}
+
+	public function handleDeath(PlayerDeathEvent $event) : void{
+		$player = $event->getPlayer();
+		if($player->getLastDamageCause() instanceof BorderDamageEvent){
+			$message = $this->plugin->getLang()->tr(null, "outside.death", ["player" => $player->getDisplayName()]);
+			if($message !== ""){
+				$event->setDeathMessage($message);
+			}
+		}
+	}
+
+	// --- Protection ----------------------------------------------------------------------------------
+
+	/**
+	 * Returns whether the player may place, break or use blocks at the given positions. If not, they are told why.
+	 *
+	 * @param Vector3[] $positions
+	 */
+	public function canBuild(Player $player, World $world, array $positions) : bool{
+		if(!$this->settings()->protectBuilding){
+			return true;
+		}
+		$border = $this->getActiveBorder($player, $world);
+		if($border === null){
+			return true;
+		}
+		$session = $this->sessions[$player->getId()] ?? null;
+		foreach($positions as $position){
+			$x = $position->getFloorX();
+			$z = $position->getFloorZ();
+			if(!$border->containsColumn($x, $z)){
+				//no message for clicks on the wall itself: players hit it all the time
+				if($session === null || !isset($session->wallBlocks[World::blockHash($x, $position->getFloorY(), $z)])){
+					$this->notifyProtection($player, "protection.build");
+				}
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private function notifyProtection(Player $player, string $key) : void{
+		$session = $this->getSession($player);
+		$tick = $this->plugin->getServer()->getTick();
+		if($tick - $session->lastProtectionMessageTick < 40){
+			return;
+		}
+		$session->lastProtectionMessageTick = $tick;
+		$message = $this->plugin->getLang()->tr($player, $key);
+		if($message !== ""){
+			$player->sendMessage($this->settings()->prefix . $message);
+		}
+	}
+
+	// --- Wall ----------------------------------------------------------------------------------------
+
+	/**
 	 * Called when a player clicks or breaks a block. The server answers a failed interaction by resending the real
 	 * blocks around it, which would leave a hole in the wall if the player clicked the wall, so it's redrawn there.
 	 */
@@ -85,6 +277,65 @@ final class BorderGuard{
 		$session->repairPositions[World::blockHash($x, $y, $z)] = new Vector3($x, $y, $z);
 		$this->pendingRepairs[$player->getId()] = $player;
 	}
+
+	private function updateWall(Player $player, PlayerSession $session, Border $border, World $world, Vector3 $position) : void{
+		$session->needsRefresh = false;
+		$settings = $this->settings();
+		$blocks = $settings->wallStyle->hasBlocks() ? WallRenderer::calculate($border, $world, $position, $settings) : [];
+		if(count($blocks) === 0 && count($session->wallBlocks) === 0){
+			return;
+		}
+		WallRenderer::send($player, $session, $world, $blocks, $border->getWallBlock());
+	}
+
+	private function repairWall(Player $player) : void{
+		$session = $this->sessions[$player->getId()] ?? null;
+		if($session === null || !$player->isConnected()){
+			return;
+		}
+		$positions = $session->repairPositions;
+		$session->repairPositions = [];
+		if(count($session->wallBlocks) === 0 || $session->wallWorld !== $player->getWorld()->getFolderName()){
+			return;
+		}
+		//the server resends the clicked block and the blocks up to 2 away from it
+		$blocks = [];
+		foreach($session->wallBlocks as $hash => $block){
+			foreach($positions as $position){
+				if(abs($block->x - $position->x) <= 2 && abs($block->y - $position->y) <= 2 && abs($block->z - $position->z) <= 2){
+					$blocks[$hash] = $block;
+					break;
+				}
+			}
+		}
+		if(count($blocks) > 0){
+			WallRenderer::draw($player, $blocks, $session->wallRuntimeId);
+		}
+	}
+
+	/**
+	 * Sends the glowing particles to players near a border. Called every particle interval.
+	 */
+	public function updateParticles() : void{
+		$settings = $this->settings();
+		if(!$settings->wallStyle->hasParticles()){
+			return;
+		}
+		foreach($this->plugin->getServer()->getOnlinePlayers() as $player){
+			if(!$player->spawned){
+				continue;
+			}
+			$border = $this->getActiveBorder($player, $player->getWorld());
+			if($border !== null){
+				$particles = ParticleRenderer::calculate($border, $player->getPosition(), $settings);
+				if(count($particles) > 0){
+					ParticleRenderer::send($player, $particles);
+				}
+			}
+		}
+	}
+
+	// --- Periodic checks -----------------------------------------------------------------------------
 
 	/**
 	 * Applies the push-backs and wall repairs queued during the previous tick. Called every tick.
@@ -126,107 +377,14 @@ final class BorderGuard{
 		}
 	}
 
-	private function repairWall(Player $player) : void{
-		$session = $this->sessions[$player->getId()] ?? null;
-		if($session === null || !$player->isConnected()){
-			return;
-		}
-		$positions = $session->repairPositions;
-		$session->repairPositions = [];
-		if(count($session->wallBlocks) === 0 || $session->wallWorld !== $player->getWorld()->getFolderName()){
-			return;
-		}
-		//the server resends the clicked block and the blocks up to 2 away from it
-		$blocks = [];
-		foreach($session->wallBlocks as $hash => $block){
-			foreach($positions as $position){
-				if(abs($block->x - $position->x) <= 2 && abs($block->y - $position->y) <= 2 && abs($block->z - $position->z) <= 2){
-					$blocks[$hash] = $block;
-					break;
-				}
-			}
-		}
-		if(count($blocks) > 0){
-			WallRenderer::draw($player, $blocks, $session->wallRuntimeId);
-		}
-	}
-
-	/**
-	 * Returns the border the player has to stay inside in the given world, or null if there is none.
-	 */
-	public function getActiveBorder(Player $player, World $world) : ?Border{
-		$border = $this->plugin->getBorderManager()->getBorder($world);
-		if($border === null || !$border->isEnabled() || $player->hasPermission(Main::PERMISSION_BYPASS)){
-			return null;
-		}
-		return $border;
-	}
-
-	public function handleMove(PlayerMoveEvent $event) : void{
-		$player = $event->getPlayer();
-		$to = $event->getTo();
-		$world = $to->getWorld();
-		$border = $this->getActiveBorder($player, $world);
-		if($border === null){
-			$session = $this->sessions[$player->getId()] ?? null;
-			if($session !== null && count($session->wallBlocks) > 0){
-				WallRenderer::clear($player, $session);
-			}
-			return;
-		}
-
-		$from = $event->getFrom();
-		if(!$border->contains($to)){
-			if(!$this->callPushBackEvent($player, $border, $to)){
-				return;
-			}
-			if($from->getWorld() === $world && $border->contains($from)){
-				//Cancelling puts the player back where they came from. Unlike a teleport, other plugins can't prevent it.
-				//The knockback or teleport is applied on the next tick, after the client has been reset to that position:
-				//sent earlier, the reset would cancel it out.
-				$event->cancel();
-				$playerId = $player->getId();
-				if($this->settings()->pushBackMode === PushBackMode::KNOCKBACK){
-					$this->pendingKnockbacks[$playerId] = [$player, $this->getKnockbackMotion($border, $to)];
-				}else{
-					$this->pendingTeleports[$playerId] = $player;
-				}
-			}else{
-				//already outside (for example the border shrank): PocketMine teleports the player here after the event
-				$event->setTo($this->findSafeLocation($border, $to));
-			}
-			$this->notify($player, $border);
-			return;
-		}
-
-		$session = $this->getSession($player);
-		if(
-			!$session->needsRefresh &&
-			(int) floor($from->x) === (int) floor($to->x) &&
-			(int) floor($from->y) === (int) floor($to->y) &&
-			(int) floor($from->z) === (int) floor($to->z)
-		){
-			return; //still in the same block, so the wall doesn't change
-		}
-		$this->updateWall($player, $session, $border, $world, $to);
-	}
-
-	public function handleTeleport(Player $player, Position $from, Position $to) : void{
-		$session = $this->sessions[$player->getId()] ?? null;
-		if($session === null){
-			return;
-		}
-		if($from->getWorld() !== $to->getWorld()){
-			$session->wallBlocks = [];
-			$session->wallWorld = null;
-		}
-		$session->needsRefresh = true;
-	}
-
 	/**
 	 * Moves players who are outside their world's border (for example because it shrank) back inside.
+	 * In damage mode they are left outside to be hurt instead.
 	 */
 	public function checkPlayers() : void{
+		if($this->settings()->outsideMode === OutsideMode::DAMAGE){
+			return;
+		}
 		foreach($this->plugin->getServer()->getOnlinePlayers() as $player){
 			if(!$player->spawned || !$player->isAlive()){
 				continue;
@@ -240,6 +398,41 @@ final class BorderGuard{
 	}
 
 	/**
+	 * Hurts players who are outside a border in damage mode. Called twice a second.
+	 */
+	public function damagePlayers() : void{
+		$settings = $this->settings();
+		if($settings->outsideMode !== OutsideMode::DAMAGE){
+			return;
+		}
+		foreach($this->plugin->getServer()->getOnlinePlayers() as $player){
+			if(!$player->spawned || !$player->isAlive()){
+				continue;
+			}
+			$position = $player->getPosition();
+			$border = $this->getActiveBorder($player, $position->getWorld());
+			if($border === null){
+				continue;
+			}
+			$damage = self::getOutsideDamage(-$border->getDistanceToEdge($position), $settings);
+			if($damage > 0){
+				$player->attack(new BorderDamageEvent($player, $border, $damage));
+			}
+		}
+	}
+
+	/**
+	 * Returns the damage for a player the given number of blocks outside a border, or 0 if they aren't hurt.
+	 */
+	public static function getOutsideDamage(float $blocksOutside, Settings $settings) : float{
+		$beyond = $blocksOutside - $settings->damageBuffer;
+		if($blocksOutside <= 0 || $beyond <= 0){
+			return 0.0;
+		}
+		return max($settings->minDamage, $beyond * $settings->damagePerBlock);
+	}
+
+	/**
 	 * Redraws the wall for every player in the world, and moves players who are now outside the border back inside.
 	 */
 	public function refreshWorld(string $worldName) : void{
@@ -247,6 +440,7 @@ final class BorderGuard{
 		if($world === null){
 			return;
 		}
+		$outsideMode = $this->settings()->outsideMode;
 		foreach($world->getPlayers() as $player){
 			if(!$player->spawned){
 				continue;
@@ -259,7 +453,7 @@ final class BorderGuard{
 				}
 				continue;
 			}
-			if(!$border->contains($player->getPosition()) && $player->isAlive()){
+			if(!$border->contains($player->getPosition()) && $player->isAlive() && $outsideMode === OutsideMode::TELEPORT){
 				$this->pushInside($player, $border);
 				continue;
 			}
@@ -285,6 +479,8 @@ final class BorderGuard{
 		}
 		$this->sessions = [];
 	}
+
+	// --- Moving players inside -----------------------------------------------------------------------
 
 	/**
 	 * Teleports a player who is outside a border back inside it.
@@ -386,15 +582,7 @@ final class BorderGuard{
 		return !$event->isCancelled();
 	}
 
-	private function updateWall(Player $player, PlayerSession $session, Border $border, World $world, Vector3 $position) : void{
-		$session->needsRefresh = false;
-		$settings = $this->settings();
-		$blocks = $settings->wallEnabled ? WallRenderer::calculate($border, $world, $position, $settings) : [];
-		if(count($blocks) === 0 && count($session->wallBlocks) === 0){
-			return;
-		}
-		WallRenderer::send($player, $session, $world, $blocks, $border->getWallBlock());
-	}
+	// --- Messages ------------------------------------------------------------------------------------
 
 	/**
 	 * Tells the player they can't leave the border, at most once per notification cooldown.
@@ -408,12 +596,13 @@ final class BorderGuard{
 		}
 		$session->lastNotificationTick = $tick;
 
-		$placeholders = Format::placeholders($border);
-		$message = $settings->getMessage(Settings::MESSAGE_PUSH_BACK, $placeholders);
+		$lang = $this->plugin->getLang();
+		$placeholders = Format::placeholders($border, $lang, $player);
+		$message = $lang->tr($player, "push-back.message", $placeholders);
 		switch($settings->notificationType){
 			case NotificationType::TITLE:
-				$title = $settings->getMessage(Settings::MESSAGE_PUSH_BACK_TITLE, $placeholders);
-				$subtitle = $settings->getMessage(Settings::MESSAGE_PUSH_BACK_SUBTITLE, $placeholders);
+				$title = $lang->tr($player, "push-back.title", $placeholders);
+				$subtitle = $lang->tr($player, "push-back.subtitle", $placeholders);
 				if($title !== "" || $subtitle !== ""){
 					//the client only shows a subtitle together with a title
 					$player->sendTitle($title !== "" ? $title : " ", $subtitle, 5, 30, 10);
@@ -441,7 +630,7 @@ final class BorderGuard{
 				break;
 			case NotificationType::TOAST:
 				if($message !== ""){
-					$player->sendToastNotification($settings->getMessage(Settings::MESSAGE_PUSH_BACK_TITLE, $placeholders), $message);
+					$player->sendToastNotification($lang->tr($player, "push-back.title", $placeholders), $message);
 				}
 				break;
 			case NotificationType::NONE:

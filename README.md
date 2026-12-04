@@ -6,13 +6,22 @@
 </p>
 
 ## 🗳 Features
-- **One border per world**, each with its own size, centre and wall block.
-- **Client-side wall** that appears as players get close: only nearby players see it and the real world is never changed.
+- **One border per world**, **square or round**, each with its own size, centre and wall.
+- **Glowing wall**: soft "glare" particles in the wall's colour shimmer along the edge, plus an optional client-side
+  block wall. Only nearby players see it and the real world is never changed.
 - **Smooth push-back**: players bounce back from the edge (or are teleported back, if you prefer), with a title, sound and cooldown.
-- **Timed resizes** for UHC-style games: shrink or grow a border over time, with chat announcements.
-- **In-game menus** (`/border`) to create, edit, resize, enable/disable, teleport to and delete borders, plus full console commands.
-- **Bundled sound pack** that is added to the server automatically.
-- **API and events** for other plugins (scoreboards, boss bars, minigames...).
+- **Edge protection**: no building, breaking or using blocks outside the border, and no ender pearls, chorus fruit or
+  teleports past it. Players respawn inside.
+- **Vanilla-style damage** (optional): players left outside a shrinking border get hurt until they walk back in.
+- **Shrink schedules** for UHC and battle royale games: plan the shrinks once, start them with `/border start`,
+  and players get countdown warnings in chat.
+- **Boss bar** with the border's size and a live countdown, and an **action bar** telling players how far the edge is.
+- **Chunk pre-generation** (`/border pregen`) so nobody lags exploring new land.
+- **Timed resizes**: shrink or grow a border over time, with chat announcements.
+- **In-game menus** (`/border`) for everything, plus full console commands.
+- **Translatable**: every message is in `lang/en.yml`, and players can see their own game language.
+- **Bundled resource pack** (sound and particles) that is added to the server automatically.
+- **API and events** for other plugins (scoreboards, minigames...).
 - Upgrades settings from older versions automatically.
 
 ## 📋 Requirements
@@ -24,9 +33,11 @@
 2. Start the server. A border is created around the spawn of your default world.
 3. Join and run `/border` to change it.
 
-The **BorderSound** resource pack (custom border sound) is added to the server automatically.
-If you'd rather install it yourself, copy `resources/BorderSound.zip` into `resource_packs/`, add it to
-`resource_packs.yml` and set `resource-pack.auto-register: false` in the config.
+The **Border-PM5** resource pack (border sound and glowing particles) is added to the server automatically. It
+replaces the old BorderSound pack if you installed that one yourself. If you'd rather install it yourself, copy
+`resources/BorderPack.zip` into `resource_packs/`, add it to `resource_packs.yml` and set
+`resource-pack.auto-register: false` in the config. Players who decline resource packs don't see the particles;
+set `wall.style: blocks` or `both` so they still see a wall.
 
 ## ⌨️ Commands
 `/border` can also be used as `/bd` or `/worldborder`. `[world]` defaults to the world you are in
@@ -37,24 +48,46 @@ If you'd rather install it yourself, copy `resources/BorderSound.zip` into `reso
 | `/border` | Open the border menu | `border.view` |
 | `/border info [world]` | Show a border's details | `border.view` |
 | `/border list` | List every border | `border.view` |
-| `/border create [world] [radius]` | Add a border, centred on the world spawn | `border.admin` |
+| `/border create [world] [radius] [square\|circle]` | Add a border, centred on the world spawn | `border.admin` |
 | `/border edit [world]` | Edit a border in a menu | `border.admin` |
 | `/border radius <radius> [world]` | Change the size right away | `border.admin` |
 | `/border resize <radius> <time> [world]` | Shrink or grow over time, e.g. `/border resize 25 5m` | `border.admin` |
-| `/border stop [world]` | Stop a timed resize | `border.admin` |
+| `/border stop [world]` | Stop a timed resize and the shrink schedule | `border.admin` |
 | `/border center [<x> <z>] [world]` | Move the centre (no coordinates: your position) | `border.admin` |
+| `/border shape <square\|circle> [world]` | Make a border square or round | `border.admin` |
 | `/border wall <block> [colour] [world]` | Change the wall, e.g. `/border wall stained_glass blue` | `border.admin` |
 | `/border toggle [world]` | Enable or disable a border (also `enable` / `disable`) | `border.admin` |
+| `/border schedule [world]` | Show the shrink schedule | `border.admin` |
+| `/border schedule add <wait> <radius> <time> [world]` | Add a step: wait, then shrink, e.g. `/border schedule add 20m 250 5m` | `border.admin` |
+| `/border schedule remove <number> [world]` | Remove a step | `border.admin` |
+| `/border schedule clear [world]` | Remove every step | `border.admin` |
+| `/border start [world]` | Start the shrink schedule from step 1 | `border.admin` |
+| `/border pregen [world]` | Generate all the land inside a border | `border.admin` |
+| `/border pregen stop [world]` | Stop pre-generating | `border.admin` |
 | `/border tp [world]` | Teleport to a border's centre | `border.admin` |
 | `/border delete <world>` | Remove a border | `border.admin` |
-| `/border reload` | Reload `config.yml` and `borders.yml` | `border.admin` |
+| `/border reload` | Reload `config.yml`, `borders.yml` and the language files | `border.admin` |
+
+### Shrink schedules
+A schedule is a list of steps. Each step waits, then shrinks (or grows) the border over some time. A wait starts
+when the schedule starts or the previous shrink has finished. For example, for a UHC game:
+```
+/border radius 1000
+/border schedule add 20m 500 10m
+/border schedule add 10m 100 5m
+/border schedule add 5m 25 2m
+/border start
+```
+The boss bar counts down to each shrink, and players are warned in chat (by default 5 minutes, 1 minute, 30 and
+10 seconds, and every second from 5). The schedule carries on after a restart. `/border stop` ends it.
 
 ## 🔐 Permissions
 | Permission | Default | Description |
 |:--|:--|:--|
 | `border.view` | op | View borders with `/border` |
 | `border.admin` | op | Create, change and delete borders |
-| `border.bypass` | nobody | Cross borders freely (the wall is not shown either) |
+| `border.bypass` | nobody | Cross every border freely (the wall is not shown either) |
+| `border.bypass.<world>` | nobody | The same, for one world only, e.g. `border.bypass.lobby` |
 
 ## ⚙️ Configuration
 **Sizes:** the *radius* is the number of blocks from the centre to each edge, so a radius of `50` makes a
@@ -65,25 +98,42 @@ If you'd rather install it yourself, copy `resources/BorderSound.zip` into `reso
   ```yaml
   world:
     enabled: true
+    shape: square        # or circle
     center-x: 0
     center-z: 0
     radius: 50
     wall-block: stained_glass
     wall-color: red
+    schedule:            # optional shrink schedule
+      - wait: 20m
+        radius: 25
+        time: 5m
   ```
   A border that is being resized also has `resize-to` (the target radius) and `resize-ticks` (time left, 20 per second),
-  so the resize carries on after a restart.
+  and a running schedule has `schedule-step` and `schedule-wait-ticks`, so they carry on after a restart.
 - `config.yml` holds the settings, each explained in the file:
-  - `defaults` - radius and wall used for new borders.
-  - `wall` - how close players must be to see the wall, how big it is, and whether it shows through terrain.
+  - `language` / `player-language` - which file in the `lang` folder to use.
+  - `defaults` - radius, shape and wall used for new borders.
+  - `wall` - `blocks`, `particles`, `both` or `none`; how close players must be to see it, how big it is, whether
+    blocks show through terrain, and the particle effect.
   - `push-back` - `knockback` (bounce back) or `teleport`, and how strongly/far.
+  - `outside` - `teleport` players left outside back in, or `damage` them like vanilla Minecraft.
+  - `protection` - stop building and teleporting outside the border.
   - `notification` - `title`, `actionbar`, `popup`, `tip`, `chat`, `toast` or `none`, plus a cooldown.
   - `sound` - any sound name, e.g. `random.border` (from the pack) or vanilla ones like `note.bass`.
-  - `messages` - every player-facing message, with placeholders like `{size}` and `{time}`.
+  - `boss-bar` / `distance-warning` - the boss bar countdown and the "border is X blocks away" message.
+  - `schedule` - when players are warned before a scheduled shrink.
+  - `pregen` - how fast to pre-generate, and how far past the border.
   - `performance` - how often outside players are checked and how often changes are saved.
+- `lang/en.yml` holds every message and menu text, with placeholders like `{size}` and `{time}`. To translate the
+  plugin, copy it to for example `lang/de.yml`; missing messages fall back to English. Leave an announcement
+  empty (`""`) to turn it off.
 
 Wall blocks can be any block name (`glass`, `barrier`, `red_wool`, `water`...). The colour applies to
-colourable blocks such as glass, wool and concrete, and is ignored for others.
+colourable blocks such as glass, wool and concrete, and is ignored for others. The glowing particles always use the
+wall colour (red when it is `none`).
+
+**Round borders** are circles as wide as the square would be: a radius of `50` is 101 blocks across.
 
 ### Upgrading from 0.0.x
 Your old `config.yml` is upgraded automatically on the first start and kept as `config.v1.yml`. Your border is
@@ -98,6 +148,8 @@ straight away (walls redrawn, players moved inside) and saved automatically.
 
 ```php
 use Britt\Border\Border;
+use Britt\Border\BorderShape;
+use Britt\Border\ScheduleStep;
 use Britt\Main;
 
 $manager = Main::getInstance()->getBorderManager();
@@ -108,7 +160,7 @@ $manager->getBorders();                         // every border, keyed by world 
 $manager->isInsideBorder($player->getPosition()); // true if allowed to be there
 
 // Create / remove
-$border = $manager->createBorder("UHC-World", radius: 500); // centred on the world spawn
+$border = $manager->createBorder("UHC-World", radius: 500, shape: BorderShape::CIRCLE); // centred on the world spawn
 $manager->removeBorder("UHC-World");
 
 // Change a border
@@ -116,8 +168,21 @@ $border->setRadius(250);
 $border->setCenter(0, 0);
 $border->setEnabled(false);
 $border->setWallBlock("stained_glass", "lime");
+$border->setShape(BorderShape::CIRCLE);
 $border->resizeTo(25, 10 * 60 * 20);            // shrink to radius 25 over 10 minutes (in ticks)
 $border->cancelResize();
+
+// Shrink schedule (times in ticks)
+$border->setSchedule([
+	new ScheduleStep(waitTicks: 20 * 60 * 20, radius: 250, durationTicks: 5 * 60 * 20),
+	new ScheduleStep(waitTicks: 10 * 60 * 20, radius: 50, durationTicks: 3 * 60 * 20),
+]);
+$border->startSchedule();
+$border->getTicksUntilNextStep();               // null while shrinking or when not running
+$border->stopSchedule();
+
+// Pre-generate the land inside
+Main::getInstance()->getPregenerator()->start($border, $world, null);
 
 // Several changes at once, applied as one (players aren't pushed around by the in-between state)
 $border->update(function(Border $border) : void{
@@ -128,7 +193,8 @@ $border->update(function(Border $border) : void{
 // Read a border
 $border->getRadius();                           // also getSize() = 2 * radius + 1
 $border->getCenterX(); $border->getCenterZ();
-$border->getMinX(); $border->getMaxX();         // last playable block columns (also Z)
+$border->getMinX(); $border->getMaxX();         // last playable block columns (also Z; the box around round borders)
+$border->getShape(); $border->isRound();
 $border->isResizing(); $border->getTargetRadius(); $border->getResizeTicksRemaining();
 $border->contains($position);                   // ignores Y
 $border->getDistanceToEdge($position);          // positive inside, negative outside
@@ -141,6 +207,7 @@ $border->getAxisAlignedBB();
 |:--|:--|
 | `Britt\Event\BorderChangeEvent` | After a border is created, changed (including each step of a timed resize) or removed. `getType()` returns `CREATED`, `UPDATED` or `REMOVED`. Handy for scoreboards and boss bars. |
 | `Britt\Event\BorderPushBackEvent` | Before a player is pushed back inside a border. Cancel it to let them through. |
+| `Britt\Event\BorderDamageEvent` | When a player outside a border is hurt by it (`outside.mode: damage`). An `EntityDamageEvent`: cancel it or change the damage. |
 
 ```php
 public function onPushBack(BorderPushBackEvent $event) : void{
@@ -159,7 +226,15 @@ vendor/bin/phpstan analyze
 php -d extension=encoding.so -d extension=morton.so vendor/bin/phpunit
 ```
 The tests need PocketMine-MP's [ext-encoding](https://github.com/pmmp/ext-encoding) and
-[ext-morton](https://github.com/pmmp/ext-morton) extensions, plus `yaml`; see `.github/workflows/main.yml`.
+[ext-morton](https://github.com/pmmp/ext-morton) extensions, plus `yaml` and `zip`; see `.github/workflows/main.yml`.
+
+Other tools (run them with the PHP binary of a PocketMine-MP server):
+- `php -d phar.readonly=0 tools/build-phar.php` builds `Border-PM5.phar`.
+- `php tools/build-pack.php` regenerates the particle effects and texture in `pack/BorderPack` and rebuilds
+  `resources/BorderPack.zip`. Edit the pack there, not the zip.
+- `tools/smoke-test.sh PocketMine-MP.phar Border-PM5.phar` starts a server with the plugin, runs `/border` commands
+  from the console and checks the log. GitHub Actions runs it against the latest Axolotl-PM release and uploads the
+  phar as a build artifact.
 
 ### 📜 Changelog
 See [CHANGELOG.md](CHANGELOG.md).

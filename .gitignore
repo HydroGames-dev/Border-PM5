@@ -1,0 +1,5 @@
+# Built and downloaded by tools/build-phar.php and tools/smoke-test.sh
+/Border-PM5.phar
+/PocketMine-MP.phar
+/bin/
+/smoke-test/

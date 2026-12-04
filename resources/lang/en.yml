@@ -1,0 +1,259 @@
+# Border-PM5 messages (English).
+#
+# To translate the plugin, copy this file in plugins/Border-PM5/lang/ and name it after the
+# language code, for example de.yml for German or pt_br.yml for Brazilian Portuguese. Then set
+# "language" in config.yml, or turn on "player-language" so each player sees their game's language.
+# Messages missing from a file are taken from English. Run /border reload after editing.
+#
+# Colour codes use & (for example &c for red). Leave a message empty ("") to turn it off
+# (only for chat announcements and notifications).
+# Words in {braces} are filled in by the plugin.
+# Sizes ({size}, {target_size}) are formatted with size.square or size.circle.
+
+# --- General -------------------------------------------------------------------------------------
+no-permission: "&cYou don't have permission to do that."
+players-only: "&cOnly players can do that."
+no-border: "&cThere is no border in &f{world}&c. Create one with &f/border create {world}&c."
+border-gone: "&cThe border of &f{world}&c no longer exists."
+world-not-loaded: "&cThe world &f{world}&c isn't loaded."
+radius-invalid: "&cThe radius must be a whole number from {min} to {max}."
+time-invalid: "&cTimes must be up to 24 hours, like 90s, 5m or 1h30m."
+block-invalid: "&c{error}. Try stained_glass, glass or barrier."
+center-invalid: "&cThe centre X and Z must be whole numbers."
+shape-invalid: "&cThe shape must be square or circle."
+number-invalid: "&c\"{value}\" isn't a number."
+usage: "&cUsage: /{label} {usage}"
+
+size:
+  square: "{width} x {width}"
+  circle: "{width} across (round)"
+shape:
+  square: "Square"
+  circle: "Round"
+status:
+  enabled: "&2Enabled"
+  disabled: "&4Disabled"
+
+# --- Players at the border ------------------------------------------------------------------------
+push-back:
+  # Used by the "title" notification type.
+  title: "&l&6» &4Bor&fder &6«"
+  subtitle: "&eYou can not leave the &cborder&e!"
+  # Used by the actionbar, popup, tip, chat and toast notification types.
+  message: "&cYou can not leave the border!"
+protection:
+  build: "&cYou can't build outside the border."
+  teleport: "&cYou can't teleport outside the border."
+outside:
+  # Death message when a player dies outside the border in damage mode.
+  death: "{player} left the safety of the border"
+
+# Boss bar and distance warning (see "boss-bar" and "distance-warning" in config.yml).
+hud:
+  bossbar:
+    idle: "&6Border &7» &f{size}"
+    resizing: "&6Border &7» &f{size} &7to &e{target_size} &7in &f{time}"
+    waiting: "&6Next shrink &7» &e{target_size} &7in &f{time}"
+  distance: "&eThe border is &f{distance} &eblocks away"
+  outside: "&cYou are outside the border! Go back &f{distance} &cblocks"
+
+# --- Chat announcements to players in the world --------------------------------------------------
+resize:
+  started: "&eThe border is moving to &f{target_size}&e over &f{time}&e!"
+  finished: "&eThe border is now &f{size}&e."
+schedule:
+  started: "&eThe shrink schedule has started! The first shrink, to &f{target_size}&e, is in &f{time}&e."
+  warning: "&eThe border shrinks to &f{target_size}&e in &f{time}&e!"
+  finished: "&eThe border has reached its final size: &f{size}&e."
+  stopped: "&eThe shrink schedule was stopped."
+
+# --- Border details (/border info and the menu) ---------------------------------------------------
+info:
+  header: "&6--- &fBorder of {world} &6---"
+  world: "&7World: &f{world}"
+  not-loaded: "&7World: &f{world} &8(not loaded)"
+  status: "&7Status: {status}"
+  size: "&7Size: &f{size} &8(radius {radius})"
+  shape: "&7Shape: &f{shape}"
+  center: "&7Centre: &fX {x}, Z {z}"
+  area: "&7Area: &fX {min_x} to {max_x}, Z {min_z} to {max_z}"
+  wall: "&7Wall: &f{block}"
+  resizing: "&7Resizing: &eto {target_size}&7 in &f{time}"
+  schedule-steps: "&7Schedule: &f{steps} step(s)&7, not running"
+  schedule-waiting: "&7Schedule: &astep {number} of {steps}&7 starts in &f{time}"
+  schedule-resizing: "&7Schedule: &astep {number} of {steps}&7 is shrinking"
+  schedule-ending: "&7Schedule: &alast step&7 is shrinking"
+  inside: "&7You are &f{distance}&7 blocks from the edge."
+  outside: "&7You are &c{distance}&7 blocks outside the border."
+
+# --- Commands -------------------------------------------------------------------------------------
+command:
+  description: "Manage world borders"
+  unknown: "&cUnknown sub-command \"{command}\". Use &f/{label} help&c to see them all."
+help:
+  header: "&6--- &4&lWorld &f&lBorder&r&6 help ---"
+  line: "&e/{label}{command} &7{usage}&8 - &f{description}"
+  console: "&7From the console, [world] defaults to the server's default world."
+  menu: "Open the border menu"
+  info: "Show a border's details"
+  list: "List every border"
+  create: "Add a border to a world"
+  edit: "Edit a border in a menu"
+  radius: "Change the size right away"
+  resize: "Shrink or grow over time, e.g. 5m"
+  stop: "Stop a timed resize or shrink schedule"
+  center: "Move the centre (default: your position)"
+  shape: "Make a border square or round"
+  wall: "Change the wall block"
+  toggle: "Enable or disable a border"
+  schedule: "Plan shrinks: list, add, remove, clear"
+  start: "Start the shrink schedule"
+  pregen: "Generate all the land inside a border"
+  tp: "Teleport to a border's centre"
+  delete: "Remove a border"
+  reload: "Reload the config, borders and languages"
+list:
+  empty: "&7No world has a border yet."
+  header: "&6--- &fBorders: {count} &6---"
+  entry: "{status}&f{world}&7: {size} at X {x}, Z {z}{notes}"
+  enabled: "&a+ "
+  disabled: "&c- "
+  resizing: " &e(resizing to {target_size})"
+  schedule: " &e(schedule running)"
+  not-loaded: " &8(not loaded)"
+create:
+  exists: "&f{world}&c already has a border. Use &f/border edit&c or &f/border radius&c to change it."
+  no-world: "&cThere is no world called &f{world}&c. Use the world's folder name."
+  done: "&aCreated a &f{size}&a border in &f{world}&a centred on X {x}, Z {z}."
+edit:
+  console: "&cUse /{label} radius, center, shape, wall or toggle from the console."
+radius:
+  done: "&aThe border of &f{world}&a is now &f{size}&a."
+resize-command:
+  done: "&aThe border of &f{world}&a is resizing to &f{target_size}&a over {time}."
+stop:
+  nothing: "&cThe border of &f{world}&c isn't resizing and has no running schedule."
+  done: "&aStopped. The border of &f{world}&a stays &f{size}&a."
+center:
+  need-world: "&cTo use your position, you must be in &f{world}&c. Or use /{label} center <x> <z> {world}"
+  done: "&aThe border of &f{world}&a is now centred on X {x}, Z {z}."
+shape-command:
+  done: "&aThe border of &f{world}&a is now &f{shape}&a."
+wall:
+  colours: "&7Colours: {colours}"
+  done: "&aThe wall of &f{world}&a is now &f{block}&a."
+toggle:
+  enabled: "&aThe border of &f{world}&a is now enabled."
+  disabled: "&aThe border of &f{world}&a is now &cdisabled&a."
+tp:
+  done: "&aTeleported to the centre of the border of &f{world}&a."
+delete:
+  need-world: "&cUsage: /{label} delete <world> &7(the world name is required to avoid accidents)"
+  done: "&aDeleted the border of &f{world}&a."
+reload:
+  failed: "&cCould not reload: &f{error}"
+  failed-hint: "&cFix the file and try again. The current settings and borders are still in use."
+  done: "&aReloaded config.yml, borders.yml and the language files."
+schedule-command:
+  empty: "&7The border of &f{world}&7 has no shrink schedule. Add steps with &f/{label} schedule add <wait> <radius> <time>&7."
+  header: "&6--- &fShrink schedule of {world} &6---"
+  step: "&e{number}. &7Wait &f{wait}&7, then shrink to &f{size}&7 over &f{time}"
+  step-done: "&8{number}. Wait {wait}, then shrink to {size} over {time} (started)"
+  waiting: "&aRunning&7: step &f{number}&7 starts in &f{time}&7."
+  resizing: "&aRunning&7: the border is shrinking."
+  stopped: "&7Not running. Start it with &f/{label} start {world}&7."
+  added: "&aAdded step {number} to &f{world}&a: wait {wait}, then shrink to {size} over {time}."
+  removed: "&aRemoved step {number} from &f{world}&a."
+  no-step: "&cThere is no step {number}."
+  cleared: "&aCleared the shrink schedule of &f{world}&a."
+  help: "&7Example: &f/{label} schedule add 20m 250 5m&7 waits 20 minutes, then shrinks to radius 250 over 5 minutes. Each wait starts when the previous shrink has finished."
+start:
+  no-steps: "&cThe border of &f{world}&c has no shrink schedule. Add steps with &f/{label} schedule add <wait> <radius> <time>&c."
+  done: "&aStarted the shrink schedule of &f{world}&a ({count} steps)."
+pregen:
+  started: "&aPre-generating {total} chunks in &f{world}&a. Progress is shown in the console."
+  progress: "&7Pre-generating &f{world}&7: &f{percent}%&7 ({done}/{total} chunks, {rate} chunks/s, about {time} left)"
+  finished: "&aFinished pre-generating &f{world}&a: {total} chunks in {time}."
+  stopped: "&ePre-generating &f{world}&e was stopped at {percent}%."
+  running: "&cPre-generating &f{world}&c is already running ({percent}%). Use &f/{label} pregen stop {world}&c to stop it."
+  not-running: "&cNothing is being pre-generated in &f{world}&c."
+  too-big: "&cThat border is too big to pre-generate ({total} chunks, the limit is {max})."
+
+# --- Menus ----------------------------------------------------------------------------------------
+form:
+  title: "&l&4World &fBorder"
+  title-page: "&l&4World &fBorder&r&8 - {page}"
+  no-border-here: "&7There is no border in &f{world}&7."
+  button:
+    details: "&l&8Border Details\n&r&7Size, centre and wall"
+    edit: "&l&8Edit Border\n&r&7Size, shape, centre or wall"
+    resize: "&l&8Timed Resize\n&r&7Shrink or grow over time"
+    create: "&l&8Create Border\n&r&7Add a border to this world"
+    all: "&l&8All Borders\n&r&7{count} world(s) with a border"
+    reload: "&l&8Reload\n&r&7Config, borders and languages"
+    close: "&l&8Close\n&r&7Exit the menu"
+    back: "&l&8Back\n&r&7Return to the previous menu"
+    enable: "&l&8Enable\n&r&7Start enforcing this border"
+    disable: "&l&8Disable\n&r&7Let players leave freely"
+    stop-resize: "&l&8Stop Resizing\n&r&7Keep the current size"
+    schedule: "&l&8Shrink Schedule\n&r&7{steps} step(s){state}"
+    schedule-running: ", running"
+    teleport: "&l&8Teleport to Centre\n&r&7X {x}, Z {z}"
+    pregen: "&l&8Pre-generate\n&r&7Generate the land inside"
+    pregen-running: "&l&8Pre-generating: {percent}%\n&r&7Tap to stop"
+    delete: "&l&8Delete Border\n&r&7Remove this border"
+    start: "&l&8Start Schedule\n&r&7Begin with step 1"
+    stop-schedule: "&l&8Stop Schedule\n&r&7Keep the current size"
+    add-step: "&l&8Add Step\n&r&7Wait, then shrink"
+    remove-step: "&l&8Remove Step\n&r&7Delete one step"
+    clear: "&l&8Clear Schedule\n&r&7Delete every step"
+  list:
+    page: "All"
+    choose: "&7Choose a border to see its details."
+    entry: "&l&8{world}\n&r{status}&8 | &7{size}"
+  edit:
+    page-create: "Create"
+    page-edit: "Edit"
+    creating: "&7Creating a border for &f{world}&7."
+    editing: "&7Editing the border of &f{world}&7."
+    resize-note: "&eChanging the radius stops the running timed resize."
+    enabled: "Enabled"
+    radius: "Radius &7(blocks from the centre to each edge)"
+    radius-hint: "e.g. {radius}"
+    shape: "Shape"
+    center-x: "Centre X"
+    center-z: "Centre Z"
+    use-position: "Use my position as the centre &7(X {x}, Z {z})"
+    wall-block: "Wall block"
+    wall-block-hint: "e.g. stained_glass, glass, barrier"
+    wall-color: "Wall colour &7(for colourable blocks)"
+    created: "&aCreated the border of &f{world}&a: &f{size}&a centred on X {x}, Z {z}."
+    saved: "&aSaved the border of &f{world}&a: &f{size}&a centred on X {x}, Z {z}."
+  resize:
+    page: "Timed Resize"
+    text: "&7Smoothly shrink or grow the border of &f{world}&7.\n&7Current size: &f{size}&7 (radius {radius})"
+    radius: "New radius"
+    radius-hint: "e.g. {radius}"
+    time: "Duration &7(e.g. 90s, 5m, 1h30m)"
+    time-hint: "e.g. 5m"
+  schedule:
+    page: "Shrink Schedule"
+    text: "&7Plan shrinks for a game: each step waits, then shrinks the border. A wait starts when the schedule starts or the previous shrink has finished."
+    empty: "&7There are no steps yet."
+    add-page: "Add Step"
+    wait: "Wait &7(e.g. 20m)"
+    wait-hint: "e.g. 20m"
+    radius: "Then shrink to radius"
+    time: "Over &7(e.g. 5m, or 0 for instantly)"
+    remove-page: "Remove Step"
+    remove-choose: "Step to remove"
+    clear-text: "&7Delete every step of the shrink schedule of &f{world}&7?"
+  pregen:
+    page: "Pre-generate"
+    text: "&7Generate all &f{total}&7 chunks inside the border of &f{world}&7 now, so players don't lag when they explore it later.\n\nThis uses a lot of CPU while it runs. Progress is shown in the console."
+    confirm: "&2Start"
+  delete:
+    page: "Delete"
+    text: "&7Delete the border of &f{world}&7?\n\nPlayers will be able to go anywhere in this world. This can't be undone."
+    confirm: "&4Delete"
+  cancel: "Cancel"

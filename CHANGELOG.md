@@ -24,6 +24,28 @@ Also runs on PocketMine-MP 5.33 or newer.
 - Players far from any border cost a few comparisons per block moved.
 
 ### Added
+- **Round borders**: `shape: circle` (`/border shape circle`, or the menu). Walls, particles, push-back, protection and
+  pre-generation all follow the circle.
+- **Glowing particle wall**: soft "glare" particles and sparkles in the wall's colour along the edge, from the bundled
+  resource pack (16 colours, flat along straight edges and rounder for circles). `wall.style` chooses blocks,
+  particles, both or none; any other particle effect can be used too.
+- **Edge protection**: players can't place, break or use blocks (or buckets) outside the border, ender pearls,
+  chorus fruit and teleports can't take them past it, players arriving from another world are put inside, and
+  players respawn inside.
+- **Damage mode** (`outside.mode: damage`): players left outside a shrinking border are hurt (ignoring armour) until
+  they walk back in, with a buffer, damage per block and minimum damage like vanilla. They get a custom death
+  message, and other plugins can change or cancel the damage with `BorderDamageEvent`.
+- **Shrink schedules**: `/border schedule add <wait> <radius> <time>`, `remove`, `clear`, `/border start`, and a
+  menu. Players are warned in chat before each shrink, and the schedule carries on after a restart.
+- **Boss bar** with the size, resize countdown and time to the next scheduled shrink (`boss-bar` in the config),
+  and an action bar **distance warning** near the edge.
+- **Chunk pre-generation**: `/border pregen [world]` and `/border pregen stop`, or the menu. Generates the land
+  inside the border (plus a margin) in a spiral from the centre, a few chunks at a time, unloading finished chunks
+  to keep memory low, with progress in the console.
+- **Language files**: every message and menu text is in `lang/en.yml`. Add files such as `lang/de.yml` to
+  translate the plugin; `player-language` shows players their game's language.
+- `border.bypass.<world>` permissions to cross the border of one world only.
+- A GitHub Actions job builds `Border-PM5.phar`, starts the latest Axolotl-PM with it and runs `/border` commands.
 - One border per world, stored in `borders.yml`.
 - `/border` (`/bd`, `/worldborder`) with a menu for players and sub-commands for the console:
   `info`, `list`, `create`, `edit`, `radius`, `resize`, `stop`, `center`, `wall`, `toggle`, `tp`, `delete`, `reload`.
@@ -37,8 +59,9 @@ Also runs on PocketMine-MP 5.33 or newer.
   `/border reload` keeps the current settings until the file is fixed. Reloading keeps unsaved changes
   (like resize progress) unless `borders.yml` was edited.
 - Notification types: title, action bar, popup, tip, chat, toast or none, with a cooldown.
-- Configurable sound, messages (with placeholders), wall size and view distance, and performance settings.
-- The BorderSound resource pack is registered automatically.
+- Configurable sound, wall size and view distance, and performance settings.
+- The Border-PM5 resource pack (sound and particles) is registered automatically, replacing an installed copy of
+  the old BorderSound pack.
 - `border.view` and `border.bypass` permissions.
 - API: `BorderManager`, `Border` (with `update()` to apply several changes at once), `BorderChangeEvent` and
   `BorderPushBackEvent` (see the README).

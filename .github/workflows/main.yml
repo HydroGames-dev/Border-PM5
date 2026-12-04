@@ -53,3 +53,46 @@ jobs:
       - name: PHPUnit
         working-directory: tools
         run: php $PM_EXTENSIONS vendor/bin/phpunit
+
+  server:
+    name: Build the phar and run it on Axolotl-PM
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The PHP binary PocketMine-MP servers use, with all the extensions they need.
+      - name: Set up PocketMine-MP's PHP
+        uses: axolotl-pm/setup-php-action@1.0.0
+        with:
+          php-version: "8.4"
+          install-path: "./bin"
+          pm-version-major: "5"
+
+      - name: Check the generated particle effects are up to date
+        run: |
+          php tools/build-pack.php
+          git diff --exit-code -- pack/BorderPack/particles
+
+      - name: Build Border-PM5.phar
+        run: php -d phar.readonly=0 tools/build-phar.php
+
+      - name: Download the latest Axolotl-PM
+        run: curl -fsSL --retry 3 -o PocketMine-MP.phar https://github.com/axolotl-pm/PocketMine-MP/releases/latest/download/PocketMine-MP.phar
+
+      - name: Start the server with the plugin and run /border commands
+        run: tools/smoke-test.sh PocketMine-MP.phar Border-PM5.phar
+
+      - name: Upload Border-PM5.phar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Border-PM5
+          path: Border-PM5.phar
+
+      - name: Upload the server log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-log
+          path: smoke-test/server.log
+          if-no-files-found: ignore

@@ -17,6 +17,7 @@ use function count;
 use function floor;
 use function max;
 use function min;
+use function sqrt;
 
 /**
  * @internal Draws the border wall with client-side (fake) blocks.
@@ -37,6 +38,20 @@ final class WallRenderer{
 	 * @phpstan-return array<int, Vector3>
 	 */
 	public static function calculate(Border $border, World $world, Vector3 $position, Settings $settings) : array{
+		if(!$border->contains($position)){
+			//players outside (damage mode) must be able to walk back in, so they only see the particles
+			return [];
+		}
+		return $border->isRound() ?
+			self::calculateRound($border, $world, $position, $settings) :
+			self::calculateSquare($border, $world, $position, $settings);
+	}
+
+	/**
+	 * @return Vector3[]
+	 * @phpstan-return array<int, Vector3>
+	 */
+	private static function calculateSquare(Border $border, World $world, Vector3 $position, Settings $settings) : array{
 		$viewDistance = $settings->wallViewDistance;
 		$minX = $border->getMinX();
 		$maxX = $border->getMaxX();
@@ -81,19 +96,92 @@ final class WallRenderer{
 	}
 
 	/**
+	 * Draws the ring of block columns just outside a round border, along the part of it nearest to the player.
+	 *
+	 * @return Vector3[]
+	 * @phpstan-return array<int, Vector3>
+	 */
+	private static function calculateRound(Border $border, World $world, Vector3 $position, Settings $settings) : array{
+		if($border->getDistanceToEdge($position) > $settings->wallViewDistance){
+			return [];
+		}
+		[$edgeX, $edgeZ] = self::nearestEdgePoint($border, $position->x, $position->z);
+		$reach = $settings->wallWidth + 0.5;
+		$blockY = (int) floor($position->y);
+		$minY = max($world->getMinY(), $blockY - $settings->wallHeight);
+		$maxY = min($world->getMaxY() - 1, $blockY + $settings->wallHeight);
+
+		$blocks = [];
+		$fromX = (int) floor($edgeX - $reach) - 1;
+		$toX = (int) floor($edgeX + $reach) + 1;
+		$fromZ = (int) floor($edgeZ - $reach) - 1;
+		$toZ = (int) floor($edgeZ + $reach) + 1;
+		for($x = $fromX; $x <= $toX; ++$x){
+			for($z = $fromZ; $z <= $toZ; ++$z){
+				if(
+					(($x + 0.5 - $edgeX) ** 2 + ($z + 0.5 - $edgeZ) ** 2) > $reach * $reach ||
+					!self::isRingColumn($border, $x, $z)
+				){
+					continue;
+				}
+				self::addColumn($blocks, $world, $x, $z, $minY, $maxY, $settings->wallOnlyReplaceAir);
+			}
+		}
+		return $blocks;
+	}
+
+	/**
+	 * Returns whether the column is outside the border and next to a column inside it: the wall goes there.
+	 * Columns that only touch the border diagonally are left out: players can't fit through the gap between them.
+	 */
+	public static function isRingColumn(Border $border, int $x, int $z) : bool{
+		return !$border->containsColumn($x, $z) && (
+			$border->containsColumn($x + 1, $z) || $border->containsColumn($x - 1, $z) ||
+			$border->containsColumn($x, $z + 1) || $border->containsColumn($x, $z - 1)
+		);
+	}
+
+	/**
+	 * Returns the point on the edge of a round border closest to the given coordinates.
+	 *
+	 * @return float[]
+	 * @phpstan-return array{float, float}
+	 */
+	public static function nearestEdgePoint(Border $border, float $x, float $z) : array{
+		$centerX = $border->getCenterX() + 0.5;
+		$centerZ = $border->getCenterZ() + 0.5;
+		$dx = $x - $centerX;
+		$dz = $z - $centerZ;
+		$distance = sqrt($dx * $dx + $dz * $dz);
+		if($distance < 0.0001){
+			$dx = 1.0;
+			$dz = 0.0;
+			$distance = 1.0;
+		}
+		$edge = $border->getRadius() + 0.5;
+		return [$centerX + $dx / $distance * $edge, $centerZ + $dz / $distance * $edge];
+	}
+
+	/**
+	 * @param Vector3[] $blocks
+	 * @phpstan-param array<int, Vector3> $blocks
+	 */
+	private static function addColumn(array &$blocks, World $world, int $x, int $z, int $minY, int $maxY, bool $onlyAir) : void{
+		for($y = $minY; $y <= $maxY; ++$y){
+			if($onlyAir && !$world->getBlockAt($x, $y, $z)->canBeReplaced()){
+				continue;
+			}
+			$blocks[World::blockHash($x, $y, $z)] = new Vector3($x, $y, $z);
+		}
+	}
+
+	/**
 	 * @param Vector3[] $blocks
 	 * @phpstan-param array<int, Vector3> $blocks
 	 */
 	private static function addPlane(array &$blocks, World $world, bool $fixedX, int $fixed, int $from, int $to, int $minY, int $maxY, bool $onlyAir) : void{
 		for($i = $from; $i <= $to; ++$i){
-			$x = $fixedX ? $fixed : $i;
-			$z = $fixedX ? $i : $fixed;
-			for($y = $minY; $y <= $maxY; ++$y){
-				if($onlyAir && !$world->getBlockAt($x, $y, $z)->canBeReplaced()){
-					continue;
-				}
-				$blocks[World::blockHash($x, $y, $z)] = new Vector3($x, $y, $z);
-			}
+			self::addColumn($blocks, $world, $fixedX ? $fixed : $i, $fixedX ? $i : $fixed, $minY, $maxY, $onlyAir);
 		}
 	}
 

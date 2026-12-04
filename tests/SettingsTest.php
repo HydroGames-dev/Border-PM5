@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Britt\Tests;
 
+use Britt\Border\BorderShape;
+use Britt\Config\BossBarMode;
 use Britt\Config\NotificationType;
+use Britt\Config\OutsideMode;
 use Britt\Config\PushBackMode;
 use Britt\Config\Settings;
+use Britt\Config\WallStyle;
 use PHPUnit\Framework\TestCase;
 use pocketmine\utils\Config;
 use function dirname;
@@ -43,9 +47,27 @@ final class SettingsTest extends TestCase{
 		self::assertCount(5, $logger->messages);
 	}
 
-	public function testMessagePlaceholders() : void{
-		$settings = Settings::fromArray(["messages" => ["resize-started" => "&eTo {target_size} in {time}", "resize-finished" => ""]], new TestLogger());
-		self::assertSame("§eTo 21 in 5m", $settings->getMessage(Settings::MESSAGE_RESIZE_STARTED, ["target_size" => 21, "time" => "5m"]));
-		self::assertSame("", $settings->getMessage(Settings::MESSAGE_RESIZE_FINISHED, ["size" => 1]), "empty messages are turned off");
+	public function testNewSectionsDefaults() : void{
+		$settings = Settings::fromArray([], new TestLogger());
+		self::assertSame(BorderShape::SQUARE, $settings->defaultShape);
+		self::assertSame(WallStyle::BOTH, $settings->wallStyle);
+		self::assertSame(Settings::PARTICLE_EFFECT_AUTO, $settings->particleEffect);
+		self::assertSame(OutsideMode::TELEPORT, $settings->outsideMode);
+		self::assertSame(BossBarMode::ACTIVE, $settings->bossBarMode);
+		self::assertSame([300, 60, 30, 10, 5, 4, 3, 2, 1], $settings->scheduleWarnings);
+		self::assertSame("en", $settings->language);
+	}
+
+	public function testScheduleWarningsAreSortedAndDeduplicated() : void{
+		$logger = new TestLogger();
+		$settings = Settings::fromArray(["schedule" => ["warnings" => [5, 60, 5]], "outside" => ["mode" => "damage"]], $logger);
+		self::assertSame([60, 5], $settings->scheduleWarnings);
+		self::assertSame(OutsideMode::DAMAGE, $settings->outsideMode);
+		self::assertSame([], $logger->messages);
+
+		$settings = Settings::fromArray(["schedule" => ["warnings" => [5, 0, "x"]], "boss-bar" => ["color" => "rainbow"]], $logger);
+		self::assertSame([300, 60, 30, 10, 5, 4, 3, 2, 1], $settings->scheduleWarnings, "invalid lists use the default");
+		self::assertSame("red", $settings->bossBarColor);
+		self::assertCount(2, $logger->messages);
 	}
 }

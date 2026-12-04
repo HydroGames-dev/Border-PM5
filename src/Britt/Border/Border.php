@@ -9,8 +9,14 @@ use pocketmine\math\AxisAlignedBB;
 use pocketmine\math\Vector3;
 use pocketmine\Server;
 use pocketmine\world\World;
+use Britt\Util\Format;
+use Britt\Util\Parse;
 use function abs;
+use function array_values;
+use function count;
 use function floor;
+use function intdiv;
+use function is_array;
 use function is_bool;
 use function is_int;
 use function is_string;
@@ -21,10 +27,11 @@ use function sqrt;
 use function trim;
 
 /**
- * A square border centred on a block column of a world.
+ * A square or round border centred on a block column of a world.
  *
- * Players may stand in any block column from (centre - radius) to (centre + radius) inclusive on both axes,
+ * Square: players may stand in any block column from (centre - radius) to (centre + radius) inclusive on both axes,
  * so the playable area is {@link getSize()} = 2 * radius + 1 blocks wide.
+ * Round: a circle with the same width, around the middle of the centre block.
  *
  * Changes made through the setters are picked up automatically: walls are redrawn, players are moved
  * inside, a {@link \Britt\Event\BorderChangeEvent} is fired and the change is saved to borders.yml.
@@ -37,12 +44,26 @@ final class Border{
 	public const MAX_COORDINATE = 30_000_000;
 
 	private int $radius;
+	private BorderShape $shape = BorderShape::SQUARE;
 
 	private bool $resizing = false;
 	private int $resizeFrom = 0;
 	private int $resizeTo = 0;
 	private int $resizeDuration = 0;
 	private int $resizeElapsed = 0;
+
+	/**
+	 * @var ScheduleStep[]
+	 * @phpstan-var list<ScheduleStep>
+	 */
+	private array $schedule = [];
+	private bool $scheduleRunning = false;
+	/** Index of the next step to start. */
+	private int $scheduleStep = 0;
+	/** Ticks left before the next step starts (only counted while the border isn't resizing). */
+	private int $scheduleWait = 0;
+	/** Whether the schedule ran to its end (rather than being stopped). */
+	private bool $scheduleFinished = false;
 
 	private ?Block $wallBlock = null;
 	/** @phpstan-var (\Closure(Border) : void)|null */
@@ -106,6 +127,18 @@ final class Border{
 	/** Width of the playable area in blocks (2 * radius + 1). */
 	public function getSize() : int{ return $this->radius * 2 + 1; }
 
+	public function getShape() : BorderShape{ return $this->shape; }
+
+	public function setShape(BorderShape $shape) : void{
+		if($this->shape !== $shape){
+			$this->shape = $shape;
+			$this->onChange();
+		}
+	}
+
+	public function isRound() : bool{ return $this->shape === BorderShape::CIRCLE; }
+
+	/** Bounding box of the playable area: the first and last playable block columns (also for round borders). */
 	public function getMinX() : int{ return $this->centerX - $this->radius; }
 
 	public function getMaxX() : int{ return $this->centerX + $this->radius; }
@@ -199,6 +232,7 @@ final class Border{
 			$this->setRadius($radius);
 			return;
 		}
+		$durationTicks = min($durationTicks, ScheduleStep::MAX_TICKS);
 		$this->resizing = true;
 		$this->resizeFrom = $this->radius;
 		$this->resizeTo = $radius;
@@ -218,6 +252,11 @@ final class Border{
 		return $this->resizing ? max(0, $this->resizeDuration - $this->resizeElapsed) : 0;
 	}
 
+	/** Total length of the running timed resize, or 0 if it isn't resizing. */
+	public function getResizeDurationTicks() : int{
+		return $this->resizing ? $this->resizeDuration : 0;
+	}
+
 	/**
 	 * Stops a timed resize at the current radius.
 	 */
@@ -229,12 +268,153 @@ final class Border{
 	}
 
 	/**
-	 * @internal Advances a timed resize. Called once per server tick by the plugin.
+	 * Returns the shrink schedule: steps that are started one after another by {@link startSchedule()}.
+	 *
+	 * @return ScheduleStep[]
+	 * @phpstan-return list<ScheduleStep>
+	 */
+	public function getSchedule() : array{ return $this->schedule; }
+
+	/**
+	 * Replaces the shrink schedule. A running schedule carries on with the new steps.
+	 *
+	 * @param ScheduleStep[] $steps
+	 */
+	public function setSchedule(array $steps) : void{
+		$this->schedule = array_values($steps);
+		if($this->scheduleRunning && $this->scheduleStep < count($this->schedule) && $this->scheduleWait <= 0){
+			$this->scheduleWait = $this->schedule[$this->scheduleStep]->waitTicks;
+		}
+		$this->onChange();
+	}
+
+	public function addScheduleStep(ScheduleStep $step) : void{
+		$steps = $this->schedule;
+		$steps[] = $step;
+		$this->setSchedule($steps);
+	}
+
+	/**
+	 * @param int $index 0-based
+	 *
+	 * @return bool false if there is no such step
+	 */
+	public function removeScheduleStep(int $index) : bool{
+		if(!isset($this->schedule[$index])){
+			return false;
+		}
+		$steps = $this->schedule;
+		unset($steps[$index]);
+		if($this->scheduleRunning && $index < $this->scheduleStep){
+			--$this->scheduleStep; //keep pointing at the same next step
+		}
+		$this->setSchedule($steps);
+		return true;
+	}
+
+	/**
+	 * Starts the shrink schedule from its first step.
+	 *
+	 * @throws \LogicException if the schedule has no steps
+	 */
+	public function startSchedule() : void{
+		if(count($this->schedule) === 0){
+			throw new \LogicException("The border of $this->worldName has no schedule steps");
+		}
+		$this->scheduleRunning = true;
+		$this->scheduleFinished = false;
+		$this->scheduleStep = 0;
+		$this->scheduleWait = $this->schedule[0]->waitTicks;
+		$this->onChange();
+	}
+
+	/**
+	 * Stops the shrink schedule. A resize started by it carries on: use {@link cancelResize()} to stop that too.
+	 */
+	public function stopSchedule() : void{
+		if($this->scheduleRunning){
+			$this->scheduleRunning = false;
+			$this->scheduleFinished = false;
+			$this->onChange();
+		}
+	}
+
+	public function isScheduleRunning() : bool{ return $this->scheduleRunning; }
+
+	/**
+	 * Returns whether the last run of the schedule went through every step (true) or was stopped (false).
+	 */
+	public function isScheduleFinished() : bool{ return $this->scheduleFinished; }
+
+	/** Number of schedule steps that have been started (0 before the first one starts). */
+	public function getScheduleStepsStarted() : int{
+		return $this->scheduleRunning ? $this->scheduleStep : 0;
+	}
+
+	/**
+	 * Returns the next step the schedule will start, or null if the schedule isn't running or every step has started.
+	 */
+	public function getNextScheduleStep() : ?ScheduleStep{
+		return $this->scheduleRunning ? $this->schedule[$this->scheduleStep] ?? null : null;
+	}
+
+	/**
+	 * Returns the ticks until the schedule starts its next step, or null if it isn't counting down
+	 * (the schedule isn't running, every step has started, or the border is still resizing).
+	 */
+	public function getTicksUntilNextStep() : ?int{
+		if(!$this->scheduleRunning || $this->resizing || !isset($this->schedule[$this->scheduleStep])){
+			return null;
+		}
+		return max(0, $this->scheduleWait);
+	}
+
+	/**
+	 * @internal Advances a timed resize or the shrink schedule. Called once per server tick by the plugin.
 	 */
 	public function tick(int $ticks = 1) : void{
-		if(!$this->resizing){
+		if($this->resizing){
+			$this->tickResize($ticks);
+		}elseif($this->scheduleRunning){
+			$this->tickSchedule($ticks);
+		}
+	}
+
+	/**
+	 * Returns whether the border changes over time (it is resizing or running a schedule).
+	 */
+	public function isActive() : bool{
+		return $this->resizing || $this->scheduleRunning;
+	}
+
+	private function tickSchedule(int $ticks) : void{
+		if(!isset($this->schedule[$this->scheduleStep])){
+			//every step has started and the last resize has finished
+			$this->scheduleRunning = false;
+			$this->scheduleFinished = true;
+			$this->onChange();
 			return;
 		}
+		$this->scheduleWait -= $ticks;
+		if($this->scheduleWait > 0){
+			return;
+		}
+		$step = $this->schedule[$this->scheduleStep++];
+		if(isset($this->schedule[$this->scheduleStep])){
+			$this->scheduleWait = $this->schedule[$this->scheduleStep]->waitTicks;
+		}
+		$this->update(function() use ($step) : void{
+			$this->resizeTo($step->radius, $step->durationTicks);
+			if(!$this->resizing && !isset($this->schedule[$this->scheduleStep])){
+				//the last step was immediate
+				$this->scheduleRunning = false;
+				$this->scheduleFinished = true;
+			}
+			$this->changedDuringUpdate = true; //a step started, even if the radius didn't change
+		});
+	}
+
+	private function tickResize(int $ticks) : void{
 		$this->resizeElapsed += $ticks;
 		if($this->resizeElapsed >= $this->resizeDuration){
 			$this->resizing = false;
@@ -257,11 +437,24 @@ final class Border{
 	}
 
 	public function containsXZ(float|int $x, float|int $z) : bool{
+		if($this->shape === BorderShape::CIRCLE){
+			$dx = $x - ($this->centerX + 0.5);
+			$dz = $z - ($this->centerZ + 0.5);
+			$edge = $this->radius + 0.5;
+			return $dx * $dx + $dz * $dz <= $edge * $edge;
+		}
 		$blockX = (int) floor($x);
 		$blockZ = (int) floor($z);
 		return
 			$blockX >= $this->centerX - $this->radius && $blockX <= $this->centerX + $this->radius &&
 			$blockZ >= $this->centerZ - $this->radius && $blockZ <= $this->centerZ + $this->radius;
+	}
+
+	/**
+	 * Returns whether the block column is playable: for round borders, whether the middle of the column is inside.
+	 */
+	public function containsColumn(int $blockX, int $blockZ) : bool{
+		return $this->containsXZ($blockX + 0.5, $blockZ + 0.5);
 	}
 
 	/**
@@ -273,6 +466,11 @@ final class Border{
 	}
 
 	public function getDistanceToEdgeXZ(float|int $x, float|int $z) : float{
+		if($this->shape === BorderShape::CIRCLE){
+			$dx = $x - ($this->centerX + 0.5);
+			$dz = $z - ($this->centerZ + 0.5);
+			return $this->radius + 0.5 - sqrt($dx * $dx + $dz * $dz);
+		}
 		$lowX = $this->getMinX();
 		$highX = $this->getMaxX() + 1;
 		$lowZ = $this->getMinZ();
@@ -292,6 +490,21 @@ final class Border{
 	 * @phpstan-return array{float, float}
 	 */
 	public function clampXZ(float|int $x, float|int $z, float $margin = 0.5) : array{
+		if($this->shape === BorderShape::CIRCLE){
+			$centerX = $this->centerX + 0.5;
+			$centerZ = $this->centerZ + 0.5;
+			$maxDistance = $this->radius + 0.5 - max(0.5, $margin);
+			$dx = $x - $centerX;
+			$dz = $z - $centerZ;
+			$distance = sqrt($dx * $dx + $dz * $dz);
+			if($maxDistance <= 0){
+				return [$centerX, $centerZ];
+			}
+			if($distance <= $maxDistance){
+				return [(float) $x, (float) $z];
+			}
+			return [$centerX + $dx / $distance * $maxDistance, $centerZ + $dz / $distance * $maxDistance];
+		}
 		return [
 			self::clampAxis((float) $x, $this->getMinX(), $this->getMaxX() + 1, $this->centerX + 0.5, $margin),
 			self::clampAxis((float) $z, $this->getMinZ(), $this->getMaxZ() + 1, $this->centerZ + 0.5, $margin)
@@ -315,7 +528,10 @@ final class Border{
 	public function getInwardDirection(float|int $x, float|int $z) : Vector3{
 		$dx = 0.0;
 		$dz = 0.0;
-		if($x < $this->getMinX()){
+		if($this->shape === BorderShape::CIRCLE){
+			$dx = $this->centerX + 0.5 - $x;
+			$dz = $this->centerZ + 0.5 - $z;
+		}elseif($x < $this->getMinX()){
 			$dx = 1.0;
 		}elseif($x >= $this->getMaxX() + 1){
 			$dx = -1.0;
@@ -334,7 +550,7 @@ final class Border{
 	}
 
 	/**
-	 * Returns the playable area as a bounding box.
+	 * Returns the playable area as a bounding box (for round borders, the box around the circle).
 	 */
 	public function getAxisAlignedBB(int $minY = World::Y_MIN, int $maxY = World::Y_MAX) : AxisAlignedBB{
 		return new AxisAlignedBB($this->getMinX(), $minY, $this->getMinZ(), $this->getMaxX() + 1, $maxY, $this->getMaxZ() + 1);
@@ -387,11 +603,11 @@ final class Border{
 
 	/**
 	 * @return mixed[]
-	 * @phpstan-return array{enabled: bool, center-x: int, center-z: int, radius: int, wall-block: string, wall-color: string, resize-to?: int, resize-ticks?: int}
 	 */
 	public function toArray() : array{
 		$data = [
 			"enabled" => $this->enabled,
+			"shape" => $this->shape->value,
 			"center-x" => $this->centerX,
 			"center-z" => $this->centerZ,
 			"radius" => $this->radius,
@@ -402,6 +618,20 @@ final class Border{
 			//saved so a timed resize carries on where it left off after a restart
 			$data["resize-to"] = $this->resizeTo;
 			$data["resize-ticks"] = $this->getResizeTicksRemaining();
+		}
+		if(count($this->schedule) > 0){
+			$data["schedule"] = [];
+			foreach($this->schedule as $step){
+				$data["schedule"][] = [
+					"wait" => Format::compactDuration(intdiv($step->waitTicks, 20)),
+					"radius" => $step->radius,
+					"time" => Format::compactDuration(intdiv($step->durationTicks, 20)),
+				];
+			}
+		}
+		if($this->scheduleRunning){
+			$data["schedule-step"] = $this->scheduleStep;
+			$data["schedule-wait-ticks"] = max(0, $this->scheduleWait);
 		}
 		return $data;
 	}
@@ -432,6 +662,31 @@ final class Border{
 		}
 		$border = new self($worldName, $centerX, $centerZ, $radius, $enabled, $wallBlock, WallBlockParser::normalizeColor($wallColor));
 
+		$shapeName = $data["shape"] ?? BorderShape::SQUARE->value;
+		$shape = is_string($shapeName) ? BorderShape::fromName($shapeName) : null;
+		if($shape === null){
+			throw new \InvalidArgumentException("\"shape\" must be square or circle");
+		}
+		$border->shape = $shape;
+
+		$schedule = $data["schedule"] ?? [];
+		if(!is_array($schedule)){
+			throw new \InvalidArgumentException("\"schedule\" must be a list of steps");
+		}
+		foreach($schedule as $number => $step){
+			$border->schedule[] = self::parseScheduleStep($step, (int) $number + 1);
+		}
+		$scheduleStep = $data["schedule-step"] ?? null;
+		$scheduleWait = $data["schedule-wait-ticks"] ?? null;
+		if($scheduleStep !== null || $scheduleWait !== null){
+			if(!is_int($scheduleStep) || !is_int($scheduleWait) || $scheduleStep < 0 || $scheduleStep > count($border->schedule)){
+				throw new \InvalidArgumentException("\"schedule-step\" and \"schedule-wait-ticks\" are invalid");
+			}
+			$border->scheduleRunning = true;
+			$border->scheduleStep = $scheduleStep;
+			$border->scheduleWait = $scheduleWait;
+		}
+
 		$resizeTo = $data["resize-to"] ?? null;
 		$resizeTicks = $data["resize-ticks"] ?? null;
 		if($resizeTo !== null || $resizeTicks !== null){
@@ -441,5 +696,33 @@ final class Border{
 			$border->resizeTo($resizeTo, $resizeTicks);
 		}
 		return $border;
+	}
+
+	/**
+	 * @throws \InvalidArgumentException
+	 */
+	private static function parseScheduleStep(mixed $data, int $number) : ScheduleStep{
+		if(!is_array($data)){
+			throw new \InvalidArgumentException("schedule step $number must have wait, radius and time");
+		}
+		$radius = $data["radius"] ?? null;
+		$wait = self::parseSeconds($data["wait"] ?? 0);
+		$time = self::parseSeconds($data["time"] ?? 0);
+		if(!is_int($radius) || $wait === null || $time === null){
+			throw new \InvalidArgumentException("schedule step $number needs a whole number radius and times like 90s, 5m or 1h30m");
+		}
+		try{
+			return new ScheduleStep($wait * 20, $radius, $time * 20);
+		}catch(\InvalidArgumentException $e){
+			throw new \InvalidArgumentException("schedule step $number: " . $e->getMessage(), 0, $e);
+		}
+	}
+
+	private static function parseSeconds(mixed $value) : ?int{
+		return match(true){
+			is_int($value) => $value,
+			is_string($value) => Parse::duration($value),
+			default => null
+		};
 	}
 }
