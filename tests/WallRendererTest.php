@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Britt\Tests;
 
 use Britt\Border\Border;
+use Britt\Border\BorderShape;
 use Britt\Border\PlayerSession;
 use Britt\Border\WallRenderer;
 use Britt\Config\Settings;
 use PHPUnit\Framework\TestCase;
 use pocketmine\math\Vector3;
 use pocketmine\world\World;
+use function abs;
 
 final class WallRendererTest extends TestCase{
 
@@ -131,5 +133,23 @@ final class WallRendererTest extends TestCase{
 		[$draw, $restore] = WallRenderer::diff($session, "nether", $blocks, 7);
 		self::assertCount(count($blocks), $draw, "the client dropped the old world's blocks, so draw them again");
 		self::assertSame([], $restore, "never restore positions in a different world");
+	}
+
+	public function testRoundWallFollowsTheCircle() : void{
+		$border = new Border("world", 0, 0, 20);
+		$border->setShape(BorderShape::CIRCLE);
+		self::assertSame([], WallRenderer::calculate($border, self::world(), new Vector3(0.5, 64, 0.5), self::settings()));
+
+		$blocks = WallRenderer::calculate($border, self::world(), new Vector3(3.5, 64, 18.5), self::settings());
+		self::assertNotSame([], $blocks);
+		foreach($blocks as $block){
+			$x = (int) $block->x;
+			$z = (int) $block->z;
+			self::assertFalse($border->containsColumn($x, $z), "the wall is outside the border");
+			self::assertTrue(WallRenderer::isRingColumn($border, $x, $z), "and right next to it");
+			self::assertLessThanOrEqual(6.0, abs($x + 0.5 - 3.5), "near the player");
+			self::assertGreaterThanOrEqual(61, (int) $block->y);
+			self::assertLessThanOrEqual(67, (int) $block->y);
+		}
 	}
 }

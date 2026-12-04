@@ -111,6 +111,10 @@ final class WallRenderer{
 		$minY = max($world->getMinY(), $blockY - $settings->wallHeight);
 		$maxY = min($world->getMaxY() - 1, $blockY + $settings->wallHeight);
 
+		//a ring column can be partly inside the circle: never draw the wall in the column the player stands in
+		$playerX = (int) floor($position->x);
+		$playerZ = (int) floor($position->z);
+
 		$blocks = [];
 		$fromX = (int) floor($edgeX - $reach) - 1;
 		$toX = (int) floor($edgeX + $reach) + 1;
@@ -119,6 +123,7 @@ final class WallRenderer{
 		for($x = $fromX; $x <= $toX; ++$x){
 			for($z = $fromZ; $z <= $toZ; ++$z){
 				if(
+					($x === $playerX && $z === $playerZ) ||
 					(($x + 0.5 - $edgeX) ** 2 + ($z + 0.5 - $edgeZ) ** 2) > $reach * $reach ||
 					!self::isRingColumn($border, $x, $z)
 				){
