@@ -3,7 +3,6 @@
 - Floating text (particle) at the border, as an alternative to the title message.
 - Built-in boss bar / scoreboard display (other plugins can already do this with `BorderChangeEvent`).
 - Circular borders.
-- Keep timed resizes running across server restarts.
 
 ##### Done in 1.0.0
 - ~~Fix the distance from border.~~
@@ -13,3 +12,4 @@
 - ~~API for UHC (updating or setting the border from other plugins).~~
 - ~~Permissions.~~
 - ~~Fix the lag when removing the wall.~~
+- ~~Keep timed resizes running across server restarts.~~

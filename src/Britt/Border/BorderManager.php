@@ -10,12 +10,17 @@ use Britt\Event\BorderChangeType;
 use Britt\Main;
 use Britt\Util\Format;
 use pocketmine\utils\Config;
+use pocketmine\utils\ConfigLoadException;
+use pocketmine\utils\Filesystem;
 use pocketmine\world\Position;
 use pocketmine\world\World;
 use function count;
 use function file_exists;
+use function hash_file;
 use function is_array;
 use function ksort;
+use function yaml_emit;
+use const YAML_UTF8_ENCODING;
 
 /**
  * Keeps track of every border (at most one per world) and saves them to borders.yml.
@@ -26,16 +31,18 @@ final class BorderManager{
 
 	/**
 	 * @var Border[]
-	 * @phpstan-var array<string, Border>
+	 * @phpstan-var array<int|string, Border>
 	 */
 	private array $borders = [];
 	/**
 	 * Worlds whose border was resizing at the last change, used to announce resizes.
 	 * @var true[]
-	 * @phpstan-var array<string, true>
+	 * @phpstan-var array<int|string, true>
 	 */
 	private array $resizing = [];
 	private bool $dirty = false;
+	/** Hash of borders.yml when it was last loaded or saved, to notice when it is edited by hand. */
+	private ?string $fileHash = null;
 
 	public function __construct(
 		private readonly Main $plugin,
@@ -46,20 +53,25 @@ final class BorderManager{
 	 * Loads all borders from borders.yml, replacing the ones currently loaded.
 	 *
 	 * @return bool whether borders.yml existed
+	 * @throws ConfigLoadException if borders.yml isn't valid YAML, in which case the current borders are kept
 	 */
 	public function load() : bool{
+		//read the file first, so a broken file doesn't remove the current borders
+		$entries = file_exists($this->filePath) ? (new Config($this->filePath, Config::YAML))->getAll() : null;
+
 		foreach($this->borders as $border){
 			$border->setChangeListener(null);
 		}
 		$this->borders = [];
 		$this->resizing = [];
 		$this->dirty = false;
+		$this->fileHash = $this->hashFile();
 
-		if(!file_exists($this->filePath)){
+		if($entries === null){
 			return false;
 		}
 		$logger = $this->plugin->getLogger();
-		foreach((new Config($this->filePath, Config::YAML))->getAll() as $worldName => $data){
+		foreach($entries as $worldName => $data){
 			$worldName = (string) $worldName;
 			if(!is_array($data)){
 				$logger->warning("borders.yml: skipped \"$worldName\" because it is not a list of border settings.");
@@ -87,10 +99,35 @@ final class BorderManager{
 			$data[$worldName] = $border->toArray();
 		}
 		ksort($data);
-		$config = new Config($this->filePath, Config::YAML);
-		$config->setAll($data);
-		$config->save();
+		//written directly rather than through Config, which would read (and choke on) a broken file first
+		Filesystem::safeFilePutContents($this->filePath, yaml_emit($data, YAML_UTF8_ENCODING));
 		$this->dirty = false;
+		$this->fileHash = $this->hashFile();
+	}
+
+	/**
+	 * Reloads borders.yml. Changes that haven't been saved yet (such as the progress of a timed resize) are kept,
+	 * unless borders.yml was edited since it was last saved: then the file wins.
+	 *
+	 * @throws ConfigLoadException if borders.yml isn't valid YAML, in which case the current borders are kept
+	 */
+	public function reload() : void{
+		if($this->dirty){
+			if($this->hashFile() === $this->fileHash){
+				$this->save();
+			}else{
+				$this->plugin->getLogger()->notice("borders.yml was edited, so border changes made since it was last saved were replaced by the file.");
+			}
+		}
+		$this->load();
+	}
+
+	private function hashFile() : ?string{
+		if(!file_exists($this->filePath)){
+			return null;
+		}
+		$hash = hash_file("sha256", $this->filePath);
+		return $hash !== false ? $hash : null;
 	}
 
 	public function saveIfDirty() : void{
@@ -112,8 +149,11 @@ final class BorderManager{
 	}
 
 	/**
-	 * @return Border[] keyed by world folder name
-	 * @phpstan-return array<string, Border>
+	 * Returns every border, keyed by world folder name. Note that PHP turns numeric names (like "123") into integer
+	 * keys, so use Border::getWorldName() rather than the key where a string is needed.
+	 *
+	 * @return Border[]
+	 * @phpstan-return array<int|string, Border>
 	 */
 	public function getBorders() : array{
 		return $this->borders;
@@ -186,7 +226,8 @@ final class BorderManager{
 			return;
 		}
 		foreach($this->resizing as $worldName => $_){
-			$this->borders[$worldName]->tick();
+			//a BorderChangeEvent listener may have removed the border during this loop
+			($this->borders[$worldName] ?? null)?->tick();
 		}
 	}
 

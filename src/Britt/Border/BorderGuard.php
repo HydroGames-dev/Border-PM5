@@ -15,11 +15,13 @@ use pocketmine\event\player\PlayerMoveEvent;
 use pocketmine\math\Vector3;
 use pocketmine\network\mcpe\protocol\PlaySoundPacket;
 use pocketmine\player\Player;
+use pocketmine\world\format\Chunk;
 use pocketmine\world\Position;
 use pocketmine\world\World;
-use pocketmine\world\WorldException;
+use function abs;
 use function count;
 use function floor;
+use function max;
 use function min;
 
 /**
@@ -32,6 +34,21 @@ final class BorderGuard{
 	 * @phpstan-var array<int, PlayerSession>
 	 */
 	private array $sessions = [];
+	/**
+	 * Players to bounce back inside on the next tick, with their motion.
+	 * @phpstan-var array<int, array{Player, Vector3}>
+	 */
+	private array $pendingKnockbacks = [];
+	/**
+	 * Players to teleport further inside on the next tick.
+	 * @phpstan-var array<int, Player>
+	 */
+	private array $pendingTeleports = [];
+	/**
+	 * Players whose wall needs repairing on the next tick.
+	 * @phpstan-var array<int, Player>
+	 */
+	private array $pendingRepairs = [];
 
 	public function __construct(private readonly Main $plugin){}
 
@@ -44,7 +61,94 @@ final class BorderGuard{
 	}
 
 	public function removeSession(Player $player) : void{
-		unset($this->sessions[$player->getId()]);
+		$playerId = $player->getId();
+		unset(
+			$this->sessions[$playerId],
+			$this->pendingKnockbacks[$playerId],
+			$this->pendingTeleports[$playerId],
+			$this->pendingRepairs[$playerId]
+		);
+	}
+
+	/**
+	 * Called when a player clicks or breaks a block. The server answers a failed interaction by resending the real
+	 * blocks around it, which would leave a hole in the wall if the player clicked the wall, so it's redrawn there.
+	 */
+	public function handleBlockInteraction(Player $player, Vector3 $blockPosition) : void{
+		$session = $this->sessions[$player->getId()] ?? null;
+		if($session === null || count($session->wallBlocks) === 0){
+			return;
+		}
+		$x = $blockPosition->getFloorX();
+		$y = $blockPosition->getFloorY();
+		$z = $blockPosition->getFloorZ();
+		$session->repairPositions[World::blockHash($x, $y, $z)] = new Vector3($x, $y, $z);
+		$this->pendingRepairs[$player->getId()] = $player;
+	}
+
+	/**
+	 * Applies the push-backs and wall repairs queued during the previous tick. Called every tick.
+	 */
+	public function tick() : void{
+		if(count($this->pendingKnockbacks) > 0){
+			$knockbacks = $this->pendingKnockbacks;
+			$this->pendingKnockbacks = [];
+			foreach($knockbacks as [$player, $motion]){
+				if($player->isConnected() && $player->isAlive()){
+					$player->setMotion($motion);
+				}
+			}
+		}
+		if(count($this->pendingTeleports) > 0){
+			$teleports = $this->pendingTeleports;
+			$this->pendingTeleports = [];
+			foreach($teleports as $player){
+				$this->teleportAwayFromEdge($player);
+			}
+		}
+		if(count($this->pendingRepairs) > 0){
+			$repairs = $this->pendingRepairs;
+			$this->pendingRepairs = [];
+			foreach($repairs as $player){
+				$this->repairWall($player);
+			}
+		}
+	}
+
+	private function teleportAwayFromEdge(Player $player) : void{
+		if(!$player->isConnected() || !$player->isAlive()){
+			return;
+		}
+		$location = $player->getLocation();
+		$border = $this->getActiveBorder($player, $location->getWorld());
+		if($border !== null && $border->getDistanceToEdge($location) < $this->settings()->teleportDistance){
+			$player->teleport($this->findSafeLocation($border, $location));
+		}
+	}
+
+	private function repairWall(Player $player) : void{
+		$session = $this->sessions[$player->getId()] ?? null;
+		if($session === null || !$player->isConnected()){
+			return;
+		}
+		$positions = $session->repairPositions;
+		$session->repairPositions = [];
+		if(count($session->wallBlocks) === 0 || $session->wallWorld !== $player->getWorld()->getFolderName()){
+			return;
+		}
+		//the server resends the clicked block and the blocks up to 2 away from it
+		$blocks = [];
+		foreach($session->wallBlocks as $hash => $block){
+			foreach($positions as $position){
+				if(abs($block->x - $position->x) <= 2 && abs($block->y - $position->y) <= 2 && abs($block->z - $position->z) <= 2){
+					$blocks[$hash] = $block;
+					break;
+				}
+			}
+		}
+		if(count($blocks) > 0){
+			WallRenderer::draw($player, $blocks, $session->wallRuntimeId);
+		}
 	}
 
 	/**
@@ -76,11 +180,19 @@ final class BorderGuard{
 			if(!$this->callPushBackEvent($player, $border, $to)){
 				return;
 			}
-			if($this->settings()->pushBackMode === PushBackMode::KNOCKBACK && $from->getWorld() === $world && $border->contains($from)){
+			if($from->getWorld() === $world && $border->contains($from)){
+				//Cancelling puts the player back where they came from. Unlike a teleport, other plugins can't prevent it.
+				//The knockback or teleport is applied on the next tick, after the client has been reset to that position:
+				//sent earlier, the reset would cancel it out.
 				$event->cancel();
-				$this->knockBack($player, $border, $to);
+				$playerId = $player->getId();
+				if($this->settings()->pushBackMode === PushBackMode::KNOCKBACK){
+					$this->pendingKnockbacks[$playerId] = [$player, $this->getKnockbackMotion($border, $to)];
+				}else{
+					$this->pendingTeleports[$playerId] = $player;
+				}
 			}else{
-				//PocketMine teleports the player to the new destination after the event
+				//already outside (for example the border shrank): PocketMine teleports the player here after the event
 				$event->setTo($this->findSafeLocation($border, $to));
 			}
 			$this->notify($player, $border);
@@ -177,36 +289,31 @@ final class BorderGuard{
 	/**
 	 * Teleports a player who is outside a border back inside it.
 	 *
-	 * @return bool false if a plugin let the player stay outside by cancelling BorderPushBackEvent
+	 * @return bool false if the player was left outside, because a plugin cancelled BorderPushBackEvent or the teleport
 	 */
 	public function pushInside(Player $player, Border $border) : bool{
 		$location = $player->getLocation();
 		if(!$this->callPushBackEvent($player, $border, $location)){
 			return false;
 		}
-		$player->teleport($this->findSafeLocation($border, $location));
+		if(!$player->teleport($this->findSafeLocation($border, $location))){
+			return false;
+		}
 		$this->notify($player, $border);
 		return true;
 	}
 
 	/**
-	 * Returns a safe spot inside the border near the given location, keeping the player's height when possible.
+	 * Returns a safe spot inside the border near the given location: as close to the player's height as possible, with
+	 * solid ground below and nothing harmful (lava, fire, cactus...) where the player stands.
 	 */
 	public function findSafeLocation(Border $border, Location $location) : Location{
 		$world = $location->getWorld();
 		[$x, $z] = $border->clampXZ($location->x, $location->z, $this->settings()->teleportDistance);
 		$y = $location->y;
-		$blockX = (int) floor($x);
-		$blockZ = (int) floor($z);
-		if(!$this->isSafe($world, $blockX, (int) floor($y), $blockZ)){
-			try{
-				$highest = $world->getHighestBlockAt($blockX, $blockZ);
-				if($highest !== null){
-					$y = $highest + 1;
-				}
-			}catch(WorldException){
-				//ungenerated terrain: keep the current height
-			}
+		$safeY = $this->findSafeY($world, (int) floor($x), (int) floor($y), (int) floor($z));
+		if($safeY !== null && $safeY !== (int) floor($y)){
+			$y = $safeY;
 		}
 		return new Location($x, $y, $z, $world, $location->yaw, $location->pitch);
 	}
@@ -217,25 +324,60 @@ final class BorderGuard{
 	public function getCenterLocation(Border $border, World $world) : Location{
 		$x = $border->getCenterX();
 		$z = $border->getCenterZ();
-		try{
-			$y = ($world->getHighestBlockAt($x, $z) ?? $world->getSpawnLocation()->getFloorY() - 1) + 1;
-		}catch(WorldException){
-			$y = $world->getSpawnLocation()->getFloorY();
+		$spawnY = $world->getSpawnLocation()->getFloorY();
+		$y = null;
+		if($world->loadChunk($x >> Chunk::COORD_BIT_SIZE, $z >> Chunk::COORD_BIT_SIZE) !== null){
+			//start from the surface
+			$highest = $world->getHighestBlockAt($x, $z);
+			$y = $this->findSafeY($world, $x, $highest !== null ? $highest + 1 : $spawnY, $z) ?? ($highest !== null ? $highest + 1 : null);
 		}
-		return new Location($x + 0.5, $y, $z + 0.5, $world, 0.0, 0.0);
+		return new Location($x + 0.5, $y ?? $spawnY, $z + 0.5, $world, 0.0, 0.0);
 	}
 
-	private function isSafe(World $world, int $x, int $y, int $z) : bool{
-		if($y < $world->getMinY() || $y + 1 >= $world->getMaxY()){
+	/**
+	 * Returns the height closest to $startY where a player can safely stand in the given column, or null if there is
+	 * none or the terrain isn't generated yet.
+	 */
+	private function findSafeY(World $world, int $x, int $startY, int $z) : ?int{
+		if($world->loadChunk($x >> Chunk::COORD_BIT_SIZE, $z >> Chunk::COORD_BIT_SIZE) === null){
+			return null;
+		}
+		//feet at $y, head at $y + 1 and ground at $y - 1 must all be inside the world
+		$minY = $world->getMinY() + 1;
+		$maxY = $world->getMaxY() - 2;
+		$startY = max($minY, min($maxY, $startY));
+		for($offset = 0; $startY - $offset >= $minY || $startY + $offset <= $maxY; ++$offset){
+			$down = $startY - $offset;
+			if($down >= $minY && $this->canStandAt($world, $x, $down, $z)){
+				return $down;
+			}
+			$up = $startY + $offset;
+			if($offset > 0 && $up <= $maxY && $this->canStandAt($world, $x, $up, $z)){
+				return $up;
+			}
+		}
+		return null;
+	}
+
+	private function canStandAt(World $world, int $x, int $y, int $z) : bool{
+		//blocks with entity collision are things like lava, water, fire, cactus and magma
+		$ground = $world->getBlockAt($x, $y - 1, $z, addToCache: false);
+		if(!$ground->isSolid() || $ground->hasEntityCollision()){
 			return false;
 		}
-		return !$world->getBlockAt($x, $y, $z)->isSolid() && !$world->getBlockAt($x, $y + 1, $z)->isSolid();
+		foreach([$y, $y + 1] as $bodyY){
+			$block = $world->getBlockAt($x, $bodyY, $z, addToCache: false);
+			if($block->isSolid() || $block->hasEntityCollision()){
+				return false;
+			}
+		}
+		return true;
 	}
 
-	private function knockBack(Player $player, Border $border, Vector3 $attempted) : void{
+	private function getKnockbackMotion(Border $border, Vector3 $attempted) : Vector3{
 		$strength = $this->settings()->knockbackStrength;
 		$direction = $border->getInwardDirection($attempted->x, $attempted->z);
-		$player->setMotion(new Vector3($direction->x * $strength, min(0.4, $strength * 0.5), $direction->z * $strength));
+		return new Vector3($direction->x * $strength, min(0.4, $strength * 0.5), $direction->z * $strength);
 	}
 
 	private function callPushBackEvent(Player $player, Border $border, Vector3 $position) : bool{

@@ -131,16 +131,26 @@ final class WallRenderer{
 		$runtimeId = $network->getTypeConverter()->getBlockTranslator()->internalIdToNetworkId($wallBlock->getStateId());
 		[$draw, $restore] = self::diff($session, $world->getFolderName(), $blocks, $runtimeId);
 
-		foreach($draw as $position){
+		self::draw($player, $draw, $runtimeId);
+		if(count($restore) > 0){
+			self::restore($player, $world, $restore);
+		}
+	}
+
+	/**
+	 * Sends fake blocks to the player without recording them. Used by send() and to repair parts of the wall.
+	 *
+	 * @param Vector3[] $blocks
+	 */
+	public static function draw(Player $player, array $blocks, int $runtimeId) : void{
+		$network = $player->getNetworkSession();
+		foreach($blocks as $position){
 			$network->sendDataPacket(UpdateBlockPacket::create(
 				BlockPosition::fromVector3($position),
 				$runtimeId,
 				UpdateBlockPacket::FLAG_NETWORK,
 				UpdateBlockPacket::DATA_LAYER_NORMAL
 			));
-		}
-		if(count($restore) > 0){
-			self::restore($player, $world, $restore);
 		}
 	}
 

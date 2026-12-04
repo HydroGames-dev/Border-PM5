@@ -96,7 +96,6 @@ final class BorderTest extends TestCase{
 		self::assertTrue($border->isResizing());
 		self::assertSame(50, $border->getTargetRadius());
 		self::assertSame(100, $border->getRadius());
-		self::assertSame(50, $border->toArray()["radius"], "the target radius is what gets saved");
 
 		$border->tick(5);
 		self::assertSame(75, $border->getRadius());
@@ -153,5 +152,74 @@ final class BorderTest extends TestCase{
 	public function testFromArrayRejectsBadData() : void{
 		$this->expectException(\InvalidArgumentException::class);
 		Border::fromArray("world", ["radius" => "fifty"]);
+	}
+
+	public function testTimedResizeContinuesAfterRestart() : void{
+		$border = new Border("world", 0, 0, 100);
+		$border->resizeTo(50, 100);
+		$border->tick(40);
+		self::assertSame(80, $border->getRadius());
+
+		$data = $border->toArray();
+		self::assertSame(80, $data["radius"], "the current radius is saved, not the target");
+		self::assertSame(50, $data["resize-to"] ?? null);
+		self::assertSame(60, $data["resize-ticks"] ?? null);
+
+		$copy = Border::fromArray("world", $data);
+		self::assertTrue($copy->isResizing());
+		self::assertSame(80, $copy->getRadius());
+		self::assertSame(50, $copy->getTargetRadius());
+		self::assertSame(60, $copy->getResizeTicksRemaining());
+		$copy->tick(30);
+		self::assertSame(65, $copy->getRadius(), "carries on at the same speed");
+		$copy->tick(30);
+		self::assertSame(50, $copy->getRadius());
+		self::assertFalse($copy->isResizing());
+		self::assertArrayNotHasKey("resize-to", $copy->toArray());
+	}
+
+	public function testFromArrayRejectsBadResize() : void{
+		$this->expectException(\InvalidArgumentException::class);
+		Border::fromArray("world", ["radius" => 50, "resize-to" => 10]);
+	}
+
+	public function testUpdateReportsOneChange() : void{
+		$border = new Border("world", 0, 0, 100);
+		$changes = 0;
+		$seen = [];
+		$border->setChangeListener(function(Border $border) use (&$changes, &$seen) : void{
+			++$changes;
+			$seen[] = [$border->getCenterX(), $border->getRadius(), $border->isEnabled()];
+		});
+
+		$border->update(function(Border $border) : void{
+			$border->setCenter(200, 0);
+			$border->update(fn(Border $border) => $border->setRadius(50)); //nested updates are merged too
+			$border->setEnabled(false);
+		});
+		self::assertSame(1, $changes);
+		self::assertSame([[200, 50, false]], $seen, "listeners only see the finished change");
+
+		$border->update(function(Border $border) : void{
+			$border->setCenter(200, 0); //no real change
+		});
+		self::assertSame(1, $changes);
+	}
+
+	public function testUpdateReportsChangesMadeBeforeAnError() : void{
+		$border = new Border("world", 0, 0, 100);
+		$changes = 0;
+		$border->setChangeListener(function() use (&$changes) : void{ ++$changes; });
+		try{
+			$border->update(function(Border $border) : void{
+				$border->setRadius(60);
+				$border->setWallBlock("not_a_real_block");
+			});
+			self::fail("expected the invalid wall block to be rejected");
+		}catch(\InvalidArgumentException){
+			//expected
+		}
+		self::assertSame(60, $border->getRadius());
+		self::assertSame(1, $changes);
 	}
 }

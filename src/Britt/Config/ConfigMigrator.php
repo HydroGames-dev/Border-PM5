@@ -13,6 +13,7 @@ use function file_get_contents;
 use function file_put_contents;
 use function is_float;
 use function is_int;
+use function is_numeric;
 use function is_string;
 use function max;
 use function min;
@@ -25,6 +26,9 @@ use function var_export;
  * Upgrades config.yml files written by older versions of Border-PM5.
  */
 final class ConfigMigrator{
+
+	/** Settings only found in the config.yml of Border-PM5 0.0.x. */
+	private const LEGACY_KEYS = ["border-size", "world-foldername", "border-blockName", "border-blockData", "teleport-radius"];
 
 	/**
 	 * @param string $dataFolder        the plugin's data folder, ending with a slash
@@ -47,8 +51,19 @@ final class ConfigMigrator{
 			return null;
 		}
 		$data = (new Config($path, Config::YAML))->getAll();
-		$version = $data["config-version"] ?? 1;
-		if(is_int($version) && $version >= Settings::CONFIG_VERSION){
+		$version = $data["config-version"] ?? null;
+		if(is_numeric($version) && (int) $version >= Settings::CONFIG_VERSION){
+			return null;
+		}
+		$isLegacy = false;
+		foreach(self::LEGACY_KEYS as $key){
+			if(isset($data[$key])){
+				$isLegacy = true;
+				break;
+			}
+		}
+		if(!$isLegacy){
+			//not a 0.0.x config (for example config-version was removed), so missing settings just use their defaults
 			return null;
 		}
 

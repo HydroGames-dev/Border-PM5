@@ -15,6 +15,11 @@ use function strtr;
 final class Settings{
 
 	public const CONFIG_VERSION = 2;
+	/**
+	 * Faster pushes can move the player over a block in one tick right after the server resets their position, which
+	 * makes PocketMine ignore their movement as outdated.
+	 */
+	public const MAX_KNOCKBACK_STRENGTH = 0.8;
 
 	public const MESSAGE_PUSH_BACK_TITLE = "push-back-title";
 	public const MESSAGE_PUSH_BACK_SUBTITLE = "push-back-subtitle";
@@ -105,7 +110,7 @@ final class Settings{
 			wallHeight: $config->getInt("wall.height", 3, 0, 16),
 			wallOnlyReplaceAir: $config->getBool("wall.only-replace-air", true),
 			pushBackMode: $pushBackMode,
-			knockbackStrength: $config->getFloat("push-back.knockback-strength", 0.6, 0.1, 3.0),
+			knockbackStrength: $config->getFloat("push-back.knockback-strength", 0.6, 0.1, self::MAX_KNOCKBACK_STRENGTH),
 			teleportDistance: $config->getFloat("push-back.teleport-distance", 2.0, 0.5, 16.0),
 			notificationType: $notificationType,
 			notificationCooldownTicks: (int) ($config->getFloat("notification.cooldown", 2.0, 0.0, 60.0) * 20),

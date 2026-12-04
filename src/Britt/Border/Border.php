@@ -47,6 +47,8 @@ final class Border{
 	private ?Block $wallBlock = null;
 	/** @phpstan-var (\Closure(Border) : void)|null */
 	private ?\Closure $changeListener = null;
+	private int $updateDepth = 0;
+	private bool $changedDuringUpdate = false;
 
 	/**
 	 * @throws \InvalidArgumentException if the radius or centre is out of range
@@ -346,7 +348,38 @@ final class Border{
 		$this->changeListener = $listener;
 	}
 
+	/**
+	 * Makes several changes at once, so they are applied (and reported with BorderChangeEvent) as a single change.
+	 * Without this, players could be pushed around by the in-between states, for example when the centre and radius
+	 * are changed together.
+	 *
+	 * ```php
+	 * $border->update(function(Border $border) : void{
+	 *     $border->setCenter(200, 0);
+	 *     $border->setRadius(50);
+	 * });
+	 * ```
+	 *
+	 * @phpstan-param \Closure(Border) : void $changes
+	 */
+	public function update(\Closure $changes) : void{
+		++$this->updateDepth;
+		try{
+			$changes($this);
+		}finally{
+			--$this->updateDepth;
+			if($this->updateDepth === 0 && $this->changedDuringUpdate){
+				$this->changedDuringUpdate = false;
+				$this->onChange();
+			}
+		}
+	}
+
 	private function onChange() : void{
+		if($this->updateDepth > 0){
+			$this->changedDuringUpdate = true;
+			return;
+		}
 		if($this->changeListener !== null){
 			($this->changeListener)($this);
 		}
@@ -354,17 +387,23 @@ final class Border{
 
 	/**
 	 * @return mixed[]
-	 * @phpstan-return array{enabled: bool, center-x: int, center-z: int, radius: int, wall-block: string, wall-color: string}
+	 * @phpstan-return array{enabled: bool, center-x: int, center-z: int, radius: int, wall-block: string, wall-color: string, resize-to?: int, resize-ticks?: int}
 	 */
 	public function toArray() : array{
-		return [
+		$data = [
 			"enabled" => $this->enabled,
 			"center-x" => $this->centerX,
 			"center-z" => $this->centerZ,
-			"radius" => $this->resizing ? $this->resizeTo : $this->radius,
+			"radius" => $this->radius,
 			"wall-block" => $this->wallBlockName,
 			"wall-color" => $this->wallColor,
 		];
+		if($this->resizing){
+			//saved so a timed resize carries on where it left off after a restart
+			$data["resize-to"] = $this->resizeTo;
+			$data["resize-ticks"] = $this->getResizeTicksRemaining();
+		}
+		return $data;
 	}
 
 	/**
@@ -391,6 +430,16 @@ final class Border{
 		if(!is_string($wallBlock) || !is_string($wallColor)){
 			throw new \InvalidArgumentException("\"wall-block\" and \"wall-color\" must be text");
 		}
-		return new self($worldName, $centerX, $centerZ, $radius, $enabled, $wallBlock, WallBlockParser::normalizeColor($wallColor));
+		$border = new self($worldName, $centerX, $centerZ, $radius, $enabled, $wallBlock, WallBlockParser::normalizeColor($wallColor));
+
+		$resizeTo = $data["resize-to"] ?? null;
+		$resizeTicks = $data["resize-ticks"] ?? null;
+		if($resizeTo !== null || $resizeTicks !== null){
+			if(!is_int($resizeTo) || !is_int($resizeTicks)){
+				throw new \InvalidArgumentException("\"resize-to\" and \"resize-ticks\" must be whole numbers");
+			}
+			$border->resizeTo($resizeTo, $resizeTicks);
+		}
+		return $border;
 	}
 }

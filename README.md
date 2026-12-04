@@ -60,7 +60,8 @@ If you'd rather install it yourself, copy `resources/BorderSound.zip` into `reso
 **Sizes:** the *radius* is the number of blocks from the centre to each edge, so a radius of `50` makes a
 `101 x 101` block play area.
 
-- `borders.yml` stores the borders. It's easiest to manage them in-game, but you can edit the file and run `/border reload`:
+- `borders.yml` stores the borders. It's easiest to manage them in-game, but you can edit the file and run `/border reload`
+  (straight away: changes made in-game are saved over the file):
   ```yaml
   world:
     enabled: true
@@ -70,6 +71,8 @@ If you'd rather install it yourself, copy `resources/BorderSound.zip` into `reso
     wall-block: stained_glass
     wall-color: red
   ```
+  A border that is being resized also has `resize-to` (the target radius) and `resize-ticks` (time left, 20 per second),
+  so the resize carries on after a restart.
 - `config.yml` holds the settings, each explained in the file:
   - `defaults` - radius and wall used for new borders.
   - `wall` - how close players must be to see the wall, how big it is, and whether it shows through terrain.
@@ -94,6 +97,7 @@ Get the border manager with `Main::getInstance()->getBorderManager()`. Changes m
 straight away (walls redrawn, players moved inside) and saved automatically.
 
 ```php
+use Britt\Border\Border;
 use Britt\Main;
 
 $manager = Main::getInstance()->getBorderManager();
@@ -114,6 +118,12 @@ $border->setEnabled(false);
 $border->setWallBlock("stained_glass", "lime");
 $border->resizeTo(25, 10 * 60 * 20);            // shrink to radius 25 over 10 minutes (in ticks)
 $border->cancelResize();
+
+// Several changes at once, applied as one (players aren't pushed around by the in-between state)
+$border->update(function(Border $border) : void{
+	$border->setCenter(200, 0);
+	$border->setRadius(50);
+});
 
 // Read a border
 $border->getRadius();                           // also getSize() = 2 * radius + 1

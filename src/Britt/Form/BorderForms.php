@@ -10,6 +10,7 @@ use Britt\Main;
 use Britt\Util\Format;
 use Britt\Util\Parse;
 use pocketmine\player\Player;
+use pocketmine\utils\ConfigLoadException;
 use pocketmine\utils\TextFormat as TF;
 use function abs;
 use function array_search;
@@ -94,7 +95,12 @@ final class BorderForms{
 					$this->noPermission($p);
 					return;
 				}
-				$this->plugin->reload();
+				try{
+					$this->plugin->reload();
+				}catch(ConfigLoadException $e){
+					$this->message($p, TF::RED . "Could not reload: " . TF::WHITE . $e->getMessage() . "\n" . TF::RED . "Fix the file and try again. The current settings and borders are still in use.");
+					return;
+				}
 				$this->message($p, TF::GREEN . "Reloaded config.yml and borders.yml.");
 			});
 		}
@@ -112,7 +118,8 @@ final class BorderForms{
 			self::TITLE . TF::RESET . TF::DARK_GRAY . " - All",
 			count($borders) === 0 ? TF::GRAY . "No world has a border yet." : TF::GRAY . "Choose a border to see its details."
 		);
-		foreach($borders as $worldName => $border){
+		foreach($borders as $border){
+			$worldName = $border->getWorldName(); //not the array key: PHP turns names like "123" into integer keys
 			$status = $border->isEnabled() ? TF::DARK_GREEN . "Enabled" : TF::DARK_RED . "Disabled";
 			$form->addButton(
 				TF::BOLD . TF::DARK_GRAY . $worldName . TF::RESET . "\n" . $status . TF::DARK_GRAY . " | " . TF::GRAY . Format::size($border),
@@ -267,16 +274,20 @@ final class BorderForms{
 		$border = $manager->getBorder($worldName);
 		$created = $border === null;
 		if($border === null){
-			$border = $manager->createBorder($worldName, $radius, $centerX, $centerZ);
+			$border = new Border($worldName, $centerX, $centerZ, $radius, $draft["enabled"], $draft["wallBlock"], $draft["wallColor"]);
+			$manager->addBorder($border);
 		}else{
-			//only apply the radius if it was changed, so an untouched field doesn't stop a timed resize
-			if($draft["radius"] !== $shown["radius"]){
-				$border->setRadius($radius);
-			}
-			$border->setCenter($centerX, $centerZ);
+			//applied as one change, so players aren't pushed around by a half-applied edit
+			$border->update(function(Border $border) use ($draft, $shown, $radius, $centerX, $centerZ) : void{
+				//only apply the radius if it was changed, so an untouched field doesn't stop a timed resize
+				if($draft["radius"] !== $shown["radius"]){
+					$border->setRadius($radius);
+				}
+				$border->setCenter($centerX, $centerZ);
+				$border->setEnabled($draft["enabled"]);
+				$border->setWallBlock($draft["wallBlock"], $draft["wallColor"]);
+			});
 		}
-		$border->setEnabled($draft["enabled"]);
-		$border->setWallBlock($draft["wallBlock"], $draft["wallColor"]);
 		$manager->save();
 
 		$this->message($player, TF::GREEN . ($created ? "Created" : "Saved") . " the border of " . TF::WHITE . $worldName . TF::GREEN . ": " . TF::WHITE . Format::size($border) . TF::GREEN . " centred on X " . $border->getCenterX() . ", Z " . $border->getCenterZ() . ".");

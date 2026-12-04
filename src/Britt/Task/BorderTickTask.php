@@ -8,8 +8,8 @@ use Britt\Main;
 use pocketmine\scheduler\Task;
 
 /**
- * @internal Runs every tick: advances timed resizes, and periodically moves players back inside borders and saves
- * pending border changes.
+ * @internal Runs every tick: applies queued push-backs and wall repairs, advances timed resizes, and periodically moves
+ * players back inside borders and saves pending border changes.
  */
 final class BorderTickTask extends Task{
 
@@ -22,9 +22,12 @@ final class BorderTickTask extends Task{
 		$manager = $this->plugin->getBorderManager();
 		$settings = $this->plugin->getSettings();
 
+		$guard = $this->plugin->getBorderGuard();
+
+		$guard->tick();
 		$manager->tick();
 		if($this->ticks % $settings->checkIntervalTicks === 0){
-			$this->plugin->getBorderGuard()->checkPlayers();
+			$guard->checkPlayers();
 		}
 		if($this->ticks % $settings->autosaveIntervalTicks === 0){
 			$manager->saveIfDirty();

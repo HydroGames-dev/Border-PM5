@@ -13,7 +13,8 @@ Also runs on PocketMine-MP 5.33 or newer.
 - The wall was drawn in the wrong place, and `getDistanceFromBorder()` was wrong (`getBorderZ()` returned X).
 - The wall state was shared between all players, so players near the border reset each other's walls.
 - The settings menu always showed the default values instead of the current ones, and saved the teleport radius as a whole number.
-- Players could get teleported into blocks or the void; they are now put back at a safe height.
+- Players could get teleported into blocks or the void; they are now put back on solid ground near their height,
+  away from lava, water, fire and cactus.
 
 ### Performance
 - The wall is only recalculated when a player moves to another block, and only the blocks that changed are sent
@@ -28,13 +29,19 @@ Also runs on PocketMine-MP 5.33 or newer.
   `info`, `list`, `create`, `edit`, `radius`, `resize`, `stop`, `center`, `wall`, `toggle`, `tp`, `delete`, `reload`.
 - Menus to view, create, edit, resize, enable/disable, teleport to and delete borders, with input checking
   that keeps what you typed when something is wrong.
-- Timed resizes (shrink or grow over time) with configurable chat announcements.
-- Knockback push-back (bounce players back) in addition to teleporting.
+- Timed resizes (shrink or grow over time) with configurable chat announcements. They carry on after a restart.
+- Knockback push-back (bounce players back) in addition to teleporting. Players are always stopped at the edge first,
+  so other plugins that cancel teleports (such as combat loggers) can't let them through.
+- The wall is redrawn where the server overwrites it, such as when a player hits or clicks it.
+- A broken `config.yml` or `borders.yml` is reported in the console instead of crashing the server, and
+  `/border reload` keeps the current settings until the file is fixed. Reloading keeps unsaved changes
+  (like resize progress) unless `borders.yml` was edited.
 - Notification types: title, action bar, popup, tip, chat, toast or none, with a cooldown.
 - Configurable sound, messages (with placeholders), wall size and view distance, and performance settings.
 - The BorderSound resource pack is registered automatically.
 - `border.view` and `border.bypass` permissions.
-- API: `BorderManager`, `Border`, `BorderChangeEvent` and `BorderPushBackEvent` (see the README).
+- API: `BorderManager`, `Border` (with `update()` to apply several changes at once), `BorderChangeEvent` and
+  `BorderPushBackEvent` (see the README).
 - Automatic upgrade of 0.0.x `config.yml` files (the old file is kept as `config.v1.yml`).
 - PHPStan (max level, strict rules) and PHPUnit tests against Axolotl-PM, run by GitHub Actions.
 

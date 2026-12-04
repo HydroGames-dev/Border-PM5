@@ -12,9 +12,11 @@ use Britt\Config\Settings;
 use Britt\Listener\EventListener;
 use Britt\Task\BorderTickTask;
 use Britt\Util\Format;
+use pocketmine\plugin\DisablePluginException;
 use pocketmine\plugin\PluginBase;
 use pocketmine\resourcepacks\ResourcePackException;
 use pocketmine\resourcepacks\ZippedResourcePack;
+use pocketmine\utils\ConfigLoadException;
 use function count;
 use function is_int;
 
@@ -43,12 +45,19 @@ final class Main extends PluginBase{
 	}
 
 	protected function onEnable() : void{
-		$legacyBorder = (new ConfigMigrator($this->getDataFolder(), $this->getResourcePath("config.yml"), $this->getLogger()))->migrate();
-		$this->saveDefaultConfig();
-		$this->loadSettings();
+		try{
+			$legacyBorder = (new ConfigMigrator($this->getDataFolder(), $this->getResourcePath("config.yml"), $this->getLogger()))->migrate();
+			$this->saveDefaultConfig();
+			$this->loadSettings();
 
-		$this->borderManager = new BorderManager($this, $this->getDataFolder() . "borders.yml");
-		$hadBordersFile = $this->borderManager->load();
+			$this->borderManager = new BorderManager($this, $this->getDataFolder() . "borders.yml");
+			$hadBordersFile = $this->borderManager->load();
+		}catch(ConfigLoadException $e){
+			//don't touch the files, so the admin's settings aren't lost
+			$this->getLogger()->error($e->getMessage());
+			$this->getLogger()->error("Border-PM5 has been disabled. Fix the file above (a YAML validator helps) and restart the server.");
+			throw new DisablePluginException();
+		}
 		if($legacyBorder !== null && !$this->borderManager->hasBorder($legacyBorder->getWorldName())){
 			$this->borderManager->addBorder($legacyBorder);
 			$this->borderManager->save();
@@ -105,12 +114,17 @@ final class Main extends PluginBase{
 
 	/**
 	 * Reloads config.yml and borders.yml from disk.
+	 *
+	 * @throws ConfigLoadException if a file isn't valid YAML; the settings and borders from that file are kept
 	 */
 	public function reload() : void{
-		$this->reloadConfig();
-		$this->loadSettings();
-		$this->borderManager->load();
-		$this->borderGuard->refreshAll();
+		try{
+			$this->reloadConfig();
+			$this->loadSettings();
+			$this->borderManager->reload();
+		}finally{
+			$this->borderGuard->refreshAll();
+		}
 	}
 
 	private function registerResourcePack() : void{

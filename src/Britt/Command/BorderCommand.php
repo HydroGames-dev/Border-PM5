@@ -15,6 +15,7 @@ use pocketmine\command\CommandSender;
 use pocketmine\player\Player;
 use pocketmine\plugin\Plugin;
 use pocketmine\plugin\PluginOwned;
+use pocketmine\utils\ConfigLoadException;
 use pocketmine\utils\TextFormat as TF;
 use function array_shift;
 use function count;
@@ -192,7 +193,13 @@ final class BorderCommand extends Command implements PluginOwned{
 				$this->saveAndConfirm($sender, "Deleted the border of " . TF::WHITE . $args[0] . TF::GREEN . ".");
 				break;
 			case "reload":
-				$this->plugin->reload();
+				try{
+					$this->plugin->reload();
+				}catch(ConfigLoadException $e){
+					$this->error($sender, "Could not reload: " . TF::WHITE . $e->getMessage());
+					$this->error($sender, "Fix the file and try again. The current settings and borders are still in use.");
+					break;
+				}
 				$this->success($sender, "Reloaded config.yml and borders.yml.");
 				break;
 			default:

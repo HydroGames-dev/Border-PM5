@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 use pocketmine\utils\Config;
 use function dirname;
 use function file_exists;
+use function file_get_contents;
 use function file_put_contents;
 use function glob;
 use function is_dir;
@@ -76,6 +77,20 @@ YAML);
 		$border = $this->migrator(new TestLogger())->migrate();
 		self::assertNotNull($border);
 		self::assertSame("none", $border->getWallColor());
+	}
+
+	public function testCurrentConfigWithoutVersionIsLeftAlone() : void{
+		$contents = "prefix: \"[Border] \"\nwall:\n  view-distance: 8\n";
+		file_put_contents($this->dataFolder . "config.yml", $contents);
+		self::assertNull($this->migrator(new TestLogger())->migrate());
+		self::assertSame($contents, file_get_contents($this->dataFolder . "config.yml"));
+		self::assertFalse(file_exists($this->dataFolder . "config.v1.yml"));
+	}
+
+	public function testVersionWrittenAsTextIsUnderstood() : void{
+		file_put_contents($this->dataFolder . "config.yml", "config-version: \"2\"\nborder-size: 300\n");
+		self::assertNull($this->migrator(new TestLogger())->migrate());
+		self::assertFalse(file_exists($this->dataFolder . "config.v1.yml"));
 	}
 
 	public function testFreshInstallIsLeftAlone() : void{
