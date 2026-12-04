@@ -1,33 +1,87 @@
-# Set the Border Size (Example 50 means a 50x50/50 by 50 Border)
-border-size: 50
-# Set the Border World (Note: Use the World Folder Name Eg: world or UHC-World)
-world-foldername: "world"
-# Set the Block for the BorderWall
-# use lowercase name of the block
-# only use border-blockData when u dont use a block with no colordata
-# eg: bedrock
-border-blockName: "stained_hardened_glass"
-# edit this only if the block you want to set has color
-# default: null or none to use blocks without color data
-# use the color name in lowercase
-border-blockData: "red"
-# teleport radius from the border
-teleport-radius: 2.0
+# ╔══════════════════════════════════════════════════════════════╗
+# ║                     Border-PM5 settings                      ║
+# ╚══════════════════════════════════════════════════════════════╝
+# The borders themselves (world, centre, radius and wall block) are stored in
+# borders.yml. The easiest way to manage them is in-game with /border (or /bd).
+# Colour codes: use & (for example &c for red). Run /border reload after editing.
 
-# Block Color List:-
-# DyeColor BLACK()
-# DyeColor BLUE()
-# DyeColor BROWN()
-# DyeColor CYAN()
-# DyeColor GRAY()
-# DyeColor GREEN()
-# DyeColor LIGHT_BLUE()
-# DyeColor LIGHT_GRAY()
-# DyeColor LIME()
-# DyeColor MAGENTA()
-# DyeColor ORANGE()
-# DyeColor PINK()
-# DyeColor PURPLE()
-# DyeColor RED()
-# DyeColor WHITE()
-# DyeColor YELLOW()
+# Do not change this. It is used to upgrade this file automatically.
+config-version: 2
+
+# Prefix put in front of plugin chat messages.
+prefix: "&l&6[&cBor&fder&6]&r &7»&r "
+
+# Values used for new borders (/border create, or the "Create Border" button).
+defaults:
+  # Blocks from the centre to each edge. 50 makes a 101 x 101 block play area.
+  radius: 50
+  # Any block name, for example: stained_glass, glass, barrier, red_wool, water.
+  wall-block: "stained_glass"
+  # Colour for colourable blocks (glass, wool, concrete...), or "none".
+  # none, white, orange, magenta, light_blue, yellow, lime, pink, gray,
+  # light_gray, cyan, purple, blue, brown, green, red, black
+  wall-color: "red"
+
+# The client-side wall players see when they get close to a border.
+# It is only sent to nearby players, so it never changes the real world.
+wall:
+  enabled: true
+  # Show the wall when a player is this many blocks (or fewer) from an edge. (1 - 32)
+  view-distance: 5
+  # Blocks drawn to the left and right of the player along the wall. (0 - 16)
+  width: 4
+  # Blocks drawn above and below the player's feet. (0 - 16)
+  height: 3
+  # true: draw the wall only in air and replaceable blocks (tall grass, flowers, water...).
+  # false: also draw it through solid terrain.
+  only-replace-air: true
+
+# What happens when a player tries to leave a border.
+push-back:
+  # knockback: stop the player and bounce them back inside (smooth, recommended).
+  # teleport:  teleport the player back inside.
+  mode: knockback
+  # How hard players are bounced back in knockback mode. (0.1 - 3.0)
+  knockback-strength: 0.6
+  # How far inside the edge players are put when they are teleported back,
+  # for example when a border shrinks past them. (0.5 - 16)
+  teleport-distance: 2.0
+
+# Message shown when a player is pushed back.
+notification:
+  # title, actionbar, popup, tip, chat, toast or none
+  type: title
+  # Minimum seconds between two messages for the same player.
+  cooldown: 2.0
+
+sound:
+  enabled: true
+  # "random.border" is the custom sound from the bundled BorderSound resource pack.
+  # Vanilla sounds work without the pack, for example: note.bass, mob.shulker.close, random.anvil_land
+  name: "random.border"
+  volume: 1.0
+  pitch: 1.0
+
+resource-pack:
+  # Add the bundled BorderSound pack (custom border sound) to the server automatically.
+  # Turn this off if you install BorderSound.zip in resource_packs/ yourself.
+  auto-register: true
+
+performance:
+  # How often, in ticks (20 ticks = 1 second), players who are outside a border
+  # (for example after it shrank) are moved back inside. (1 - 200)
+  check-interval: 10
+  # How often, in seconds, automatic border changes (timed resizes, other plugins)
+  # are saved to borders.yml. Changes made with /border are saved straight away. (10 - 3600)
+  autosave-interval: 60
+
+# Player-facing messages. Leave a message empty ("") to turn it off.
+# Placeholders: {world} {radius} {size} {target} {target_size} {time}
+messages:
+  push-back-title: "&l&6» &4Bor&fder &6«"
+  push-back-subtitle: "&eYou can not leave the &cborder&e!"
+  # Used by the actionbar, popup, tip, chat and toast notification types.
+  push-back-message: "&cYou can not leave the border!"
+  # Sent to players in the world when a timed resize starts and when it finishes.
+  resize-started: "&eThe border is moving to &f{target_size} x {target_size}&e over &f{time}&e!"
+  resize-finished: "&eThe border is now &f{size} x {size}&e."

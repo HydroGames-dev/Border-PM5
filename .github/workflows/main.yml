@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: PHPStan & PHPUnit (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.1", "8.2", "8.3", "8.4"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: yaml, zip
+          tools: composer, phpize
+
+      # The tests load PocketMine-MP's block and item registries, which need these extensions.
+      - name: Build PocketMine-MP extensions
+        run: |
+          build() {
+            git clone --depth 1 --branch "$2" "https://github.com/pmmp/$1.git" "$RUNNER_TEMP/$1"
+            (cd "$RUNNER_TEMP/$1" && phpize && ./configure && make -j"$(nproc)")
+          }
+          build ext-encoding 1.0.0
+          build ext-morton 0.1.2
+          echo "PM_EXTENSIONS=-d extension=$RUNNER_TEMP/ext-encoding/modules/encoding.so -d extension=$RUNNER_TEMP/ext-morton/modules/morton.so" >> "$GITHUB_ENV"
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/composer
+          key: php-${{ matrix.php }}-composer-${{ hashFiles('tools/composer.json') }}
+          restore-keys: php-${{ matrix.php }}-composer-
+
+      - name: Install Axolotl-PM, PHPStan and PHPUnit
+        working-directory: tools
+        run: composer install --prefer-dist --no-interaction --no-progress --ignore-platform-reqs
+
+      - name: PHPStan
+        working-directory: tools
+        run: vendor/bin/phpstan analyze --no-progress --memory-limit=2G
+
+      - name: PHPUnit
+        working-directory: tools
+        run: php $PM_EXTENSIONS vendor/bin/phpunit

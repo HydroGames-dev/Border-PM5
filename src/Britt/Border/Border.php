@@ -1,0 +1,396 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Britt\Border;
+
+use pocketmine\block\Block;
+use pocketmine\math\AxisAlignedBB;
+use pocketmine\math\Vector3;
+use pocketmine\Server;
+use pocketmine\world\World;
+use function abs;
+use function floor;
+use function is_bool;
+use function is_int;
+use function is_string;
+use function max;
+use function min;
+use function round;
+use function sqrt;
+use function trim;
+
+/**
+ * A square border centred on a block column of a world.
+ *
+ * Players may stand in any block column from (centre - radius) to (centre + radius) inclusive on both axes,
+ * so the playable area is {@link getSize()} = 2 * radius + 1 blocks wide.
+ *
+ * Changes made through the setters are picked up automatically: walls are redrawn, players are moved
+ * inside, a {@link \Britt\Event\BorderChangeEvent} is fired and the change is saved to borders.yml.
+ */
+final class Border{
+
+	public const MIN_RADIUS = 1;
+	public const MAX_RADIUS = 1_000_000;
+	/** Vanilla world coordinate limit. */
+	public const MAX_COORDINATE = 30_000_000;
+
+	private int $radius;
+
+	private bool $resizing = false;
+	private int $resizeFrom = 0;
+	private int $resizeTo = 0;
+	private int $resizeDuration = 0;
+	private int $resizeElapsed = 0;
+
+	private ?Block $wallBlock = null;
+	/** @phpstan-var (\Closure(Border) : void)|null */
+	private ?\Closure $changeListener = null;
+
+	/**
+	 * @throws \InvalidArgumentException if the radius or centre is out of range
+	 */
+	public function __construct(
+		private readonly string $worldName,
+		private int $centerX,
+		private int $centerZ,
+		int $radius,
+		private bool $enabled = true,
+		private string $wallBlockName = WallBlockParser::DEFAULT_BLOCK,
+		private string $wallColor = WallBlockParser::DEFAULT_COLOR
+	){
+		self::checkCoordinate($centerX);
+		self::checkCoordinate($centerZ);
+		$this->radius = self::checkRadius($radius);
+	}
+
+	/**
+	 * @throws \InvalidArgumentException
+	 */
+	public static function checkRadius(int $radius) : int{
+		if($radius < self::MIN_RADIUS || $radius > self::MAX_RADIUS){
+			throw new \InvalidArgumentException("Radius must be between " . self::MIN_RADIUS . " and " . self::MAX_RADIUS . ", got $radius");
+		}
+		return $radius;
+	}
+
+	/**
+	 * @throws \InvalidArgumentException
+	 */
+	public static function checkCoordinate(int $coordinate) : int{
+		if(abs($coordinate) > self::MAX_COORDINATE){
+			throw new \InvalidArgumentException("Coordinates must be between -" . self::MAX_COORDINATE . " and " . self::MAX_COORDINATE . ", got $coordinate");
+		}
+		return $coordinate;
+	}
+
+	public function getWorldName() : string{ return $this->worldName; }
+
+	/**
+	 * Returns the border's world, or null if it isn't loaded.
+	 */
+	public function getWorld() : ?World{
+		return Server::getInstance()->getWorldManager()->getWorldByName($this->worldName);
+	}
+
+	public function getCenterX() : int{ return $this->centerX; }
+
+	public function getCenterZ() : int{ return $this->centerZ; }
+
+	/** Distance in blocks from the centre column to the last playable column on each side. */
+	public function getRadius() : int{ return $this->radius; }
+
+	/** Width of the playable area in blocks (2 * radius + 1). */
+	public function getSize() : int{ return $this->radius * 2 + 1; }
+
+	public function getMinX() : int{ return $this->centerX - $this->radius; }
+
+	public function getMaxX() : int{ return $this->centerX + $this->radius; }
+
+	public function getMinZ() : int{ return $this->centerZ - $this->radius; }
+
+	public function getMaxZ() : int{ return $this->centerZ + $this->radius; }
+
+	public function isEnabled() : bool{ return $this->enabled; }
+
+	public function setEnabled(bool $enabled) : void{
+		if($this->enabled !== $enabled){
+			$this->enabled = $enabled;
+			$this->onChange();
+		}
+	}
+
+	/**
+	 * Changes the radius immediately. Stops any running timed resize.
+	 *
+	 * @throws \InvalidArgumentException
+	 */
+	public function setRadius(int $radius) : void{
+		$radius = self::checkRadius($radius);
+		if($this->radius !== $radius || $this->resizing){
+			$this->resizing = false;
+			$this->radius = $radius;
+			$this->onChange();
+		}
+	}
+
+	/**
+	 * @throws \InvalidArgumentException
+	 */
+	public function setCenter(int $x, int $z) : void{
+		self::checkCoordinate($x);
+		self::checkCoordinate($z);
+		if($this->centerX !== $x || $this->centerZ !== $z){
+			$this->centerX = $x;
+			$this->centerZ = $z;
+			$this->onChange();
+		}
+	}
+
+	public function getWallBlockName() : string{ return $this->wallBlockName; }
+
+	public function getWallColor() : string{ return $this->wallColor; }
+
+	/**
+	 * @param string $blockName e.g. "stained_glass", "glass", "barrier" or "red_wool"
+	 * @param string $color     a dye colour name, or "none" to use the block as-is
+	 *
+	 * @throws \InvalidArgumentException if the block or colour is not recognised
+	 */
+	public function setWallBlock(string $blockName, string $color = WallBlockParser::NO_COLOR) : void{
+		$blockName = trim($blockName);
+		$block = WallBlockParser::parse($blockName, $color);
+		$color = WallBlockParser::normalizeColor($color);
+		if($this->wallBlockName !== $blockName || $this->wallColor !== $color){
+			$this->wallBlockName = $blockName;
+			$this->wallColor = $color;
+			$this->wallBlock = $block;
+			$this->onChange();
+		}
+	}
+
+	/**
+	 * The block shown to players as the border wall. Falls back to red stained glass if the configured block is invalid.
+	 * The returned block is shared: do not modify it.
+	 */
+	public function getWallBlock() : Block{
+		if($this->wallBlock === null){
+			try{
+				$this->wallBlock = WallBlockParser::parse($this->wallBlockName, $this->wallColor);
+			}catch(\InvalidArgumentException){
+				$this->wallBlock = WallBlockParser::getFallbackBlock();
+			}
+		}
+		return $this->wallBlock;
+	}
+
+	/**
+	 * Gradually grows or shrinks the border to the given radius over the given number of server ticks (20 ticks = 1 second).
+	 * A duration of 0 resizes immediately.
+	 *
+	 * @throws \InvalidArgumentException
+	 */
+	public function resizeTo(int $radius, int $durationTicks) : void{
+		$radius = self::checkRadius($radius);
+		if($durationTicks <= 0 || $radius === $this->radius){
+			$this->setRadius($radius);
+			return;
+		}
+		$this->resizing = true;
+		$this->resizeFrom = $this->radius;
+		$this->resizeTo = $radius;
+		$this->resizeDuration = $durationTicks;
+		$this->resizeElapsed = 0;
+		$this->onChange();
+	}
+
+	public function isResizing() : bool{ return $this->resizing; }
+
+	/** The radius the border is resizing towards, or the current radius if it isn't resizing. */
+	public function getTargetRadius() : int{
+		return $this->resizing ? $this->resizeTo : $this->radius;
+	}
+
+	public function getResizeTicksRemaining() : int{
+		return $this->resizing ? max(0, $this->resizeDuration - $this->resizeElapsed) : 0;
+	}
+
+	/**
+	 * Stops a timed resize at the current radius.
+	 */
+	public function cancelResize() : void{
+		if($this->resizing){
+			$this->resizing = false;
+			$this->onChange();
+		}
+	}
+
+	/**
+	 * @internal Advances a timed resize. Called once per server tick by the plugin.
+	 */
+	public function tick(int $ticks = 1) : void{
+		if(!$this->resizing){
+			return;
+		}
+		$this->resizeElapsed += $ticks;
+		if($this->resizeElapsed >= $this->resizeDuration){
+			$this->resizing = false;
+			$radius = $this->resizeTo;
+		}else{
+			$progress = $this->resizeElapsed / $this->resizeDuration;
+			$radius = (int) round($this->resizeFrom + ($this->resizeTo - $this->resizeFrom) * $progress);
+		}
+		if($radius !== $this->radius || !$this->resizing){
+			$this->radius = $radius;
+			$this->onChange();
+		}
+	}
+
+	/**
+	 * Returns whether the position is inside the playable area (the Y coordinate is ignored).
+	 */
+	public function contains(Vector3 $position) : bool{
+		return $this->containsXZ($position->x, $position->z);
+	}
+
+	public function containsXZ(float|int $x, float|int $z) : bool{
+		$blockX = (int) floor($x);
+		$blockZ = (int) floor($z);
+		return
+			$blockX >= $this->centerX - $this->radius && $blockX <= $this->centerX + $this->radius &&
+			$blockZ >= $this->centerZ - $this->radius && $blockZ <= $this->centerZ + $this->radius;
+	}
+
+	/**
+	 * Returns the horizontal distance from the position to the nearest edge of the border:
+	 * positive when inside, negative when outside.
+	 */
+	public function getDistanceToEdge(Vector3 $position) : float{
+		return $this->getDistanceToEdgeXZ($position->x, $position->z);
+	}
+
+	public function getDistanceToEdgeXZ(float|int $x, float|int $z) : float{
+		$lowX = $this->getMinX();
+		$highX = $this->getMaxX() + 1;
+		$lowZ = $this->getMinZ();
+		$highZ = $this->getMaxZ() + 1;
+		if($this->containsXZ($x, $z)){
+			return (float) min($x - $lowX, $highX - $x, $z - $lowZ, $highZ - $z);
+		}
+		$dx = max($lowX - $x, 0, $x - $highX);
+		$dz = max($lowZ - $z, 0, $z - $highZ);
+		return -sqrt($dx * $dx + $dz * $dz);
+	}
+
+	/**
+	 * Moves the given coordinates inside the border, at least $margin blocks away from the edges where possible.
+	 *
+	 * @return float[]
+	 * @phpstan-return array{float, float}
+	 */
+	public function clampXZ(float|int $x, float|int $z, float $margin = 0.5) : array{
+		return [
+			self::clampAxis((float) $x, $this->getMinX(), $this->getMaxX() + 1, $this->centerX + 0.5, $margin),
+			self::clampAxis((float) $z, $this->getMinZ(), $this->getMaxZ() + 1, $this->centerZ + 0.5, $margin)
+		];
+	}
+
+	private static function clampAxis(float $value, int $low, int $high, float $center, float $margin) : float{
+		$margin = max(0.5, $margin);
+		$min = $low + $margin;
+		$max = $high - $margin;
+		if($min > $max){
+			return $center;
+		}
+		return min(max($value, $min), $max);
+	}
+
+	/**
+	 * Returns a horizontal unit vector pointing from the position back into the border:
+	 * perpendicular to the edge(s) crossed, or towards the centre if the position is inside.
+	 */
+	public function getInwardDirection(float|int $x, float|int $z) : Vector3{
+		$dx = 0.0;
+		$dz = 0.0;
+		if($x < $this->getMinX()){
+			$dx = 1.0;
+		}elseif($x >= $this->getMaxX() + 1){
+			$dx = -1.0;
+		}
+		if($z < $this->getMinZ()){
+			$dz = 1.0;
+		}elseif($z >= $this->getMaxZ() + 1){
+			$dz = -1.0;
+		}
+		if($dx === 0.0 && $dz === 0.0){
+			$dx = $this->centerX + 0.5 - $x;
+			$dz = $this->centerZ + 0.5 - $z;
+		}
+		$length = sqrt($dx * $dx + $dz * $dz);
+		return $length > 0 ? new Vector3($dx / $length, 0, $dz / $length) : Vector3::zero();
+	}
+
+	/**
+	 * Returns the playable area as a bounding box.
+	 */
+	public function getAxisAlignedBB(int $minY = World::Y_MIN, int $maxY = World::Y_MAX) : AxisAlignedBB{
+		return new AxisAlignedBB($this->getMinX(), $minY, $this->getMinZ(), $this->getMaxX() + 1, $maxY, $this->getMaxZ() + 1);
+	}
+
+	/**
+	 * @internal
+	 * @phpstan-param (\Closure(Border) : void)|null $listener
+	 */
+	public function setChangeListener(?\Closure $listener) : void{
+		$this->changeListener = $listener;
+	}
+
+	private function onChange() : void{
+		if($this->changeListener !== null){
+			($this->changeListener)($this);
+		}
+	}
+
+	/**
+	 * @return mixed[]
+	 * @phpstan-return array{enabled: bool, center-x: int, center-z: int, radius: int, wall-block: string, wall-color: string}
+	 */
+	public function toArray() : array{
+		return [
+			"enabled" => $this->enabled,
+			"center-x" => $this->centerX,
+			"center-z" => $this->centerZ,
+			"radius" => $this->resizing ? $this->resizeTo : $this->radius,
+			"wall-block" => $this->wallBlockName,
+			"wall-color" => $this->wallColor,
+		];
+	}
+
+	/**
+	 * @param mixed[] $data
+	 *
+	 * @throws \InvalidArgumentException if the data is malformed
+	 */
+	public static function fromArray(string $worldName, array $data) : self{
+		$enabled = $data["enabled"] ?? true;
+		$centerX = $data["center-x"] ?? 0;
+		$centerZ = $data["center-z"] ?? 0;
+		$radius = $data["radius"] ?? null;
+		$wallBlock = $data["wall-block"] ?? WallBlockParser::DEFAULT_BLOCK;
+		$wallColor = $data["wall-color"] ?? WallBlockParser::NO_COLOR;
+		if(!is_bool($enabled)){
+			throw new \InvalidArgumentException("\"enabled\" must be true or false");
+		}
+		if(!is_int($centerX) || !is_int($centerZ)){
+			throw new \InvalidArgumentException("\"center-x\" and \"center-z\" must be whole numbers");
+		}
+		if(!is_int($radius)){
+			throw new \InvalidArgumentException("\"radius\" must be a whole number");
+		}
+		if(!is_string($wallBlock) || !is_string($wallColor)){
+			throw new \InvalidArgumentException("\"wall-block\" and \"wall-color\" must be text");
+		}
+		return new self($worldName, $centerX, $centerZ, $radius, $enabled, $wallBlock, WallBlockParser::normalizeColor($wallColor));
+	}
+}

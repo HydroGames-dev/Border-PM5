@@ -1,11 +1,19 @@
 name: Border-PM5
 author: HydroGames
-version: 0.0.2
-api: 5.0.0
+version: 1.0.0
+# 5.33.0 is the oldest API with everything this plugin uses (native enums, the Colored block interface).
+# Tested against Axolotl-PM 5.51.x (Minecraft: Bedrock Edition 1.26.60).
+api: 5.33.0
 main: Britt\Main
-description: A PMMP Plugin that create a World Border.
-website: "https://github.com/HydroGames-dev"
+description: A customisable world border with a client-side wall, timed resizes and an in-game menu.
+website: "https://github.com/HydroGames-dev/Border-PM5"
 permissions:
+  border.view:
+    default: op
+    description: "Allows using /border to view borders"
   border.admin:
     default: op
-    description: Allows access to edit the Border Settings
+    description: "Allows using /border to create, change and delete borders"
+  border.bypass:
+    default: false
+    description: "Lets the player cross borders freely (the wall is not shown to them)"
